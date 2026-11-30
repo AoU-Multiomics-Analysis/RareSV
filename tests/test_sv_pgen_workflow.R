@@ -59,6 +59,16 @@ stopifnot(
   identical(id_types$sv_type_source,
             c("variant ID", "INFO/SVTYPE", "symbolic ALT", "variant ID", NA_character_))
 )
+
+annotated_pvar <- tibble(
+  CHROM = "1", POS = c(105L, 104L, 104L), ID = c("annotated_ins", "annotated_del", "symbolic_dup"),
+  REF = "N", ALT = c("<DEL>", "<DEL>", "<DUP>"),
+  INFO = c("SVTYPE=INS;SVLEN=22;END=106", "SVTYPE=DEL;END=105", "END=105")
+)
+annotated_hits <- .sv_pgen_interval_links(annotated_pvar, insertion_windows, .sv_pgen_parse_masks("INS,DEL,DUP"))
+stopifnot(identical(annotated_hits$pgen_index, 1:3),
+          identical(annotated_hits$sv_type, c("INS", "DEL", "DUP")),
+          all(annotated_hits$gene_id == "anchor"))
 for (bad in c("", "DEL,,INS", "DEL+DEL", "DEL+DUP,DUP+DEL", "BND")) {
   stopifnot(inherits(try(.sv_pgen_parse_masks(bad), silent = TRUE), "try-error"))
 }

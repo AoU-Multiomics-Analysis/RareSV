@@ -65,7 +65,7 @@ Each scan matches PSAM IIDs to finite trait scores, then applies the covariate f
 
 Set `sv_masks` in Workbench or pass `--sv-masks` to the input generator. The default is `DEL,DUP,DEL+DUP`. Separate masks with commas and join types within a mask with `+`. For example, `DEL,DUP,DEL+DUP,INS` adds an insertion-only mask, and `DEL,DUP,INS,DEL+DUP+INS` includes a pooled mask for all three types. ACAT combines the available p-values from the selected masks, and follow-up uses the same masks.
 
-The workflow uses the PVAR `POS` as a one-base anchor for each insertion. It first checks symbolic `ALT` and `INFO/SVTYPE`. If both lack the type, it reads the type from IDs in `chr<chromosome>-<position>-<type>-<length>` format. For example, `chr13-113812823-INS-22` gives type `INS`.
+The workflow uses the PVAR `POS` as a one-base anchor for each insertion. It takes the type from `INFO/SVTYPE` when present. If that tag is missing, it checks symbolic `ALT`, then IDs in `chr<chromosome>-<position>-<type>-<length>` format. For example, `chr13-113812823-INS-22` gives type `INS`.
 
 If these fields give no type, the workflow compares `REF` and `ALT` to find simple insertions and deletions. This step uses a 50 bp minimum. It uses the magnitude of `INFO/SVLEN` when the value is valid. Otherwise, it uses the difference in allele lengths.
 

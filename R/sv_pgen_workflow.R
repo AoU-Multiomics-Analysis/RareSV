@@ -46,7 +46,7 @@
 }
 
 .sv_pgen_interval_links <- function(pvar, intervals, masks = .sv_pgen_masks) {
-  spans <- .sv_cds_spans(pvar) %>%
+  spans <- .sv_cds_spans(pvar, prefer_info_type = TRUE) %>%
     mutate(pgen_index = row_number(), chrom = .sv_pgen_chr(CHROM)) %>%
     filter(sv_type %in% unlist(masks, use.names = FALSE), !is.na(ALT), !str_detect(ALT, ","))
   # Use the reference anchor for INS. Inserted sequence has no reference span.

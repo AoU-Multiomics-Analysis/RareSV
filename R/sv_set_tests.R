@@ -281,10 +281,11 @@ extract_sv_by_id <- function(vcf_file, variant_id, region = NULL, tabix_path = "
   list(coordinates = coordinates, record = record)
 }
 
-.sv_type_from_vcf <- function(raw_sv) {
+.sv_type_from_vcf <- function(raw_sv, prefer_info_type = FALSE) {
   if (!"ALT" %in% names(raw_sv)) stop("SV records must contain an ALT column.")
   alt <- as.character(raw_sv$ALT)
-  sv_type <- str_match(alt, "^<([A-Z][A-Z0-9_]*)(?::[^<>,[:space:]]+)?>$")[, 2L]
+  symbolic_type <- str_match(alt, "^<([A-Z][A-Z0-9_]*)(?::[^<>,[:space:]]+)?>$")[, 2L]
+  sv_type <- symbolic_type
   source <- rep(NA_character_, length(sv_type))
   source[!is.na(sv_type)] <- "symbolic ALT"
 
@@ -292,7 +293,7 @@ extract_sv_by_id <- function(vcf_file, variant_id, region = NULL, tabix_path = "
     annotated_type <- str_match(
       raw_sv$INFO, "(?:^|;)SVTYPE=([A-Z][A-Z0-9_]*)(?::[^;,[:space:]]+)?(?:;|$)"
     )[, 2L]
-    annotated <- which(is.na(sv_type) & !is.na(annotated_type))
+    annotated <- which(!is.na(annotated_type) & (prefer_info_type | is.na(sv_type)))
     sv_type[annotated] <- annotated_type[annotated]
     source[annotated] <- "INFO/SVTYPE"
   }
@@ -324,7 +325,7 @@ extract_sv_by_id <- function(vcf_file, variant_id, region = NULL, tabix_path = "
     sv_type[rows] <- if_else(length_change[rows] > 0L, "INS", "DEL")
     source[rows] <- "REF/ALT sequences"
   }
-  tibble(sv_type = sv_type, sv_type_source = source)
+  tibble(sv_type = sv_type, sv_type_source = source, symbolic_alt = !is.na(symbolic_type))
 }
 
 # Check symbolic ALT, INFO/SVTYPE, the variant ID, and REF/ALT sequences in that order.
@@ -680,10 +681,10 @@ read_cds_gtf <- function(gtf_file) {
   replace(length_bp, !is.finite(length_bp) | length_bp == 0 | length_bp > .Machine$integer.max, NA_real_)
 }
 
-.sv_cds_spans <- function(raw) {
-  record_type <- .sv_type_from_vcf(raw)
+.sv_cds_spans <- function(raw, prefer_info_type = FALSE) {
+  record_type <- .sv_type_from_vcf(raw, prefer_info_type = prefer_info_type)
   supported <- record_type$sv_type %in% c("DEL", "DUP", "INV")
-  symbolic <- record_type$sv_type_source %in% "symbolic ALT"
+  symbolic <- record_type$symbolic_alt
   pos <- as.integer(raw$POS)
   info_end <- .sv_info_end(raw$INFO)
   start <- end <- rep(NA_integer_, nrow(raw))
