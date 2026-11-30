@@ -42,15 +42,20 @@ jobs:
       - name: Check container startup settings
         run: |
           set -euo pipefail
-          test "$(docker image inspect sv-skato:smoke --format '{{.Config.User}}')" = root
+          test "$(docker image inspect sv-skato:smoke --format '{{.Config.User}}')" = mambauser
           test "$(docker image inspect sv-skato:smoke --format '{{.Config.WorkingDir}}')" = /work
           entrypoint=$(docker image inspect sv-skato:smoke --format '{{json .Config.Entrypoint}}')
           case "$entrypoint" in
             null|'[]') ;;
             *) printf 'Expected an empty entrypoint, got %s\n' "$entrypoint" >&2; exit 1 ;;
           esac
-          docker run --rm --network none --entrypoint /bin/bash sv-skato:smoke -c \
-            'test "$(id -u)" = 0 && test "$PWD" = /work && Rscript --version'
+          docker run --rm --network none sv-skato:smoke bash -ec '
+            test "$(id -u)" -ne 0
+            test "$PWD" = /work
+            test -w "$PWD"
+            test -r /opt/sv-skato/sv_pgen_workflow.R
+            Rscript --version
+          '
       - name: Run synthetic PLINK and SKAT-O checks
         run: |
           docker run --rm -v "$PWD:/repo:ro" -w /repo sv-skato:smoke Rscript tests/test_sv_pgen_workflow.R

@@ -16,8 +16,6 @@ RUN micromamba install --yes --name base --strict-channel-priority \
 ENV PATH="/opt/conda/bin:${PATH}"
 COPY R/sv_set_tests.R R/sv_pgen_workflow.R /opt/sv-skato/
 
-# Match the image that passed the Workbench startup test.
-USER root
 WORKDIR /work
 ENTRYPOINT []
 CMD ["bash"]
