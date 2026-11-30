@@ -281,7 +281,7 @@ extract_sv_by_id <- function(vcf_file, variant_id, region = NULL, tabix_path = "
   list(coordinates = coordinates, record = record)
 }
 
-.sv_type_from_vcf <- function(raw_sv, prefer_info_type = FALSE) {
+.sv_type_from_vcf <- function(raw_sv, prefer_info_type = FALSE, min_sequence_length_bp = 50L) {
   if (!"ALT" %in% names(raw_sv)) stop("SV records must contain an ALT column.")
   alt <- as.character(raw_sv$ALT)
   symbolic_type <- str_match(alt, "^<([A-Z][A-Z0-9_]*)(?::[^<>,[:space:]]+)?>$")[, 2L]
@@ -311,11 +311,14 @@ extract_sv_by_id <- function(vcf_file, variant_id, region = NULL, tabix_path = "
   if ("REF" %in% names(raw_sv)) {
     ref <- as.character(raw_sv$REF)
     length_change <- nchar(alt) - nchar(ref)
-    length_bp <- abs(length_change)
-    if ("INFO" %in% names(raw_sv)) {
-      length_bp <- coalesce(.sv_info_svlen(raw_sv$INFO), length_bp)
+    candidates <- which(is.na(sv_type) & length_change != 0L)
+    if (!is.null(min_sequence_length_bp)) {
+      length_bp <- abs(length_change[candidates])
+      if ("INFO" %in% names(raw_sv)) {
+        length_bp <- coalesce(.sv_info_svlen(raw_sv$INFO[candidates]), length_bp)
+      }
+      candidates <- candidates[length_bp >= min_sequence_length_bp]
     }
-    candidates <- which(is.na(sv_type) & length_change != 0L & length_bp >= 50L)
     insertion <- length_change[candidates] > 0L
     shorter <- toupper(if_else(insertion, ref[candidates], alt[candidates]))
     longer <- toupper(if_else(insertion, alt[candidates], ref[candidates]))
@@ -681,8 +684,7 @@ read_cds_gtf <- function(gtf_file) {
   replace(length_bp, !is.finite(length_bp) | length_bp == 0 | length_bp > .Machine$integer.max, NA_real_)
 }
 
-.sv_cds_spans <- function(raw, prefer_info_type = FALSE) {
-  record_type <- .sv_type_from_vcf(raw, prefer_info_type = prefer_info_type)
+.sv_cds_spans <- function(raw, record_type = .sv_type_from_vcf(raw)) {
   supported <- record_type$sv_type %in% c("DEL", "DUP", "INV")
   symbolic <- record_type$symbolic_alt
   pos <- as.integer(raw$POS)

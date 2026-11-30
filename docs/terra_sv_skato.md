@@ -67,7 +67,7 @@ Set `sv_masks` in Workbench or pass `--sv-masks` to the input generator. The def
 
 The workflow uses the PVAR `POS` as a one-base anchor for each insertion. It takes the type from `INFO/SVTYPE` when present. If that tag is missing, it checks symbolic `ALT`, then IDs in `chr<chromosome>-<position>-<type>-<length>` format. For example, `chr13-113812823-INS-22` gives type `INS`.
 
-If these fields give no type, the workflow compares `REF` and `ALT` to find simple insertions and deletions. This step uses a 50 bp minimum. It uses the magnitude of `INFO/SVLEN` when the value is valid. Otherwise, it uses the difference in allele lengths.
+If these fields give no type, the workflow compares `REF` and `ALT`. It identifies a simple insertion or deletion when the longer allele retains the shorter allele at one end. This rule applies at any variant length.
 
 - `mask_results.tsv` gives raw SKAT-O p-values, sample and SV counts, and mask status. An empty mask has no p-value.
 - `gene_results.tsv` gives the equal-weight Cauchy p-value per gene and one FDR correction across all chromosomes. Storey q-values are the default. Set `fdr_method` to `BH` to use Benjamini–Hochberg. If the Storey estimate fails, the task logs the reason and returns missing q-values.

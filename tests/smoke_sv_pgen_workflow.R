@@ -104,15 +104,17 @@ run_smoke <- function() {
       )
 
       short_alt <- str_c("T", strrep("A", 22L))
-      input_lines[record_lines[6L]] <- str_c("1\t101\tchr1-101-INS-99\tT\t", short_alt, "\tSVLEN=22")
-      writeLines(input_lines, pvar)
-      short_follow <- scan(significant_genes = significant, masks = .sv_pgen_parse_masks("INS"))
-      stopifnot(
-        identical(short_follow$variant_id, "chr1-101-INS-99"),
-        identical(short_follow$sv_length_bp, 22),
-        identical(short_follow$tested_masks, "INS"),
-        identical(short_follow$status, "ok")
-      )
+      for (variant_id in c("chr1-101-INS-99", "short-insertion")) {
+        input_lines[record_lines[6L]] <- paste(1L, 101L, variant_id, "T", short_alt, "SVLEN=22", sep = "\t")
+        writeLines(input_lines, pvar)
+        short_follow <- scan(significant_genes = significant, masks = .sv_pgen_parse_masks("INS"))
+        stopifnot(
+          identical(short_follow$variant_id, variant_id),
+          identical(short_follow$sv_length_bp, 22),
+          identical(short_follow$tested_masks, "INS"),
+          identical(short_follow$status, "ok")
+        )
+      }
     }
     results
   })

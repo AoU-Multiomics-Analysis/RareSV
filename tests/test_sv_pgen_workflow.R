@@ -27,15 +27,19 @@ stopifnot(
   identical(.sv_pgen_interval_links(insertion, insertion_windows, ins_masks)$gene_id, "anchor"),
   nrow(.sv_pgen_interval_links(insertion, insertion_windows)) == 0L
 )
-literal_insertions <- insertion[rep(1L, 5L), ] %>% mutate(
-  ID = c("prefix", "suffix", "short", "replacement", "annotated_dup"),
-  REF = "T",
+literal_variants <- insertion[rep(1L, 6L), ] %>% mutate(
+  POS = c(rep(105L, 5L), 104L),
+  ID = c("prefix", "suffix", "short_ins", "replacement", "annotated_dup", "short_del"),
+  REF = c(rep("T", 5L), str_c("T", strrep("A", 22L))),
   ALT = c(str_c("T", strrep("A", 50L)), str_c(strrep("A", 50L), "T"),
-          str_c("T", strrep("A", 49L)), strrep("A", 51L), str_c("T", strrep("A", 50L))),
-  INFO = c(rep(".", 4L), "SVTYPE=DUP")
+          str_c("T", strrep("A", 22L)), strrep("A", 51L), str_c("T", strrep("A", 50L)), "T"),
+  INFO = c(".", ".", "SVLEN=22", ".", "SVTYPE=DUP", ".")
 )
-literal_hits <- .sv_pgen_interval_links(literal_insertions, insertion_windows, ins_masks)
-stopifnot(identical(literal_hits$pgen_index, c(1L, 2L)), all(literal_hits$gene_id == "anchor"))
+literal_hits <- .sv_pgen_interval_links(literal_variants, insertion_windows, ins_masks)
+insertions <- filter(literal_hits, sv_type == "INS")
+deletions <- filter(literal_hits, sv_type == "DEL")
+stopifnot(identical(insertions$pgen_index, 1:3), all(insertions$gene_id == "anchor"),
+          identical(deletions$pgen_index, c(6L, 6L)), identical(deletions$gene_id, c("anchor", "neighbor")))
 
 reported_lengths <- tibble(
   REF = c(rep("T", 4L), str_c("T", strrep("A", 22L)), "T"),
