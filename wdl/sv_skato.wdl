@@ -15,7 +15,7 @@ workflow sv_skato {
     Float max_missing = 0.05
     String fdr_method = "storey"
     Boolean follow_up = true
-    String docker_image
+    String docker_image = "epadhi/raresv:main"
     String scan_memory = "12 GB"
     Int scan_disk_gb = 100
     String gather_memory = "4 GB"

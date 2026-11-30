@@ -160,14 +160,11 @@ def check_manifest(document, directory):
         "--manifest", uri,
         "--lof-table", "gs://test/lof.tsv", "--output", str(output),
     ]
-    missing_image = subprocess.run(command, capture_output=True, text=True)
-    assert missing_image.returncode and "required: --docker-image" in missing_image.stderr
-    command += ["--docker-image", "test/image:2"]
     subprocess.run(command, check=True)
     inputs = json.loads(output.read_text(encoding="utf-8"))
     assert "sv_skato.cds_gtf" not in inputs
     assert "sv_skato.window_padding_bp" not in inputs
-    assert inputs["sv_skato.docker_image"] == "test/image:2"
+    assert "sv_skato.docker_image" not in inputs
     assert "sv_skato.missing_pgen_as_reference" not in inputs
     assert "sv_skato.follow_up" not in inputs
     assert "sv_skato.sv_masks" not in inputs
@@ -176,8 +173,11 @@ def check_manifest(document, directory):
                                   namespace="sv_skato")
     assert isinstance(values["chromosome_manifest"], WDL.Value.File)
     assert values["chromosome_manifest"].value == uri
+    image_input = next(item for item in document.workflow.inputs if item.name == "docker_image")
+    default_image = image_input.expr.eval(values, LocalCommandStdLib("1.0", write_dir=str(directory)))
+    assert default_image.value == "epadhi/raresv:main"
     subprocess.run(command + ["--cds-gtf", "gs://test/cds.gtf", "--window-padding-bp", "0",
-                              "--missing-pgen-as-reference",
+                              "--docker-image", "test/image:2", "--missing-pgen-as-reference",
                               "--no-follow-up", "--sv-masks", "INS,DEL+DUP+INS"], check=True)
     values = WDL.values_from_json(json.loads(output.read_text(encoding="utf-8")),
                                   document.workflow.available_inputs, document.workflow.required_inputs,

@@ -1,6 +1,6 @@
 # LoF-adjusted SV SKAT-O on Terra and Researcher Workbench
 
-Use [sv_skato.wdl](../wdl/sv_skato.wdl) with Cromwell. The WDL uses version 1.0. Set `docker_image` to the RareSV image tag built from this workflow revision. The image must contain the gene-level BY screen and the variant-level TreeBH correction.
+Use [sv_skato.wdl](../wdl/sv_skato.wdl) with Cromwell. The WDL uses version 1.0 and defaults to the Docker Hub image `epadhi/raresv:main`.
 
 ## Prepare the phenotype BED files
 
@@ -50,11 +50,10 @@ For command-line Cromwell submissions, use [the input generator](../scripts/prep
 python3 scripts/prepare_sv_skato_inputs.py \
   --manifest gs://BUCKET/chromosomes.tsv \
   --lof-table gs://BUCKET/lof_carriers.tsv \
-  --docker-image ghcr.io/aou-multiomics-analysis/raresv:COMMIT_SHA \
   --output sv_skato.inputs.json
 ```
 
-Replace `COMMIT_SHA` with the tag from a successful build. Add `--covariates gs://BUCKET/covariates.tsv --covariate-columns age,PC1,PC2` if needed. Set scan disk and memory to fit the largest chromosome fileset and phenotype BED.
+Use `--docker-image` to select a specific image tag or digest. Add `--covariates gs://BUCKET/covariates.tsv --covariate-columns age,PC1,PC2` if needed. Set scan disk and memory to fit the largest chromosome fileset and phenotype BED.
 
 ## Model and outputs
 
@@ -92,6 +91,6 @@ Rscript tests/test_sv_pgen_workflow.R
 Rscript tests/smoke_sv_pgen_workflow.R
 ```
 
-The [SV SKAT-O image workflow](https://github.com/AoU-Multiomics-Analysis/RareSV/actions/workflows/sv-skato-smoke.yml) builds the pinned micromamba image and runs the WDL and synthetic PLINK checks. Automatic builds run when a script copied into the image changes. Successful builds on `main` publish `ghcr.io/aou-multiomics-analysis/raresv:<commit-sha>`. Pull requests run the checks.
+The [SV SKAT-O image workflow](https://github.com/AoU-Multiomics-Analysis/RareSV/actions/workflows/sv-skato-smoke.yml) builds the pinned micromamba image and runs the WDL and synthetic PLINK checks. Automatic builds run when a script copied into the image changes. Successful builds on `main` publish `ghcr.io/aou-multiomics-analysis/raresv:<commit-sha>`. Pull requests run the checks. For a Workbench release, copy the tested image for the release commit to `epadhi/raresv:main` on Docker Hub.
 
 Run the image workflow manually on a branch to test a Dockerfile change. Manual runs on `main` also publish the tested image to GitHub Container Registry. The run summary gives its tag.
