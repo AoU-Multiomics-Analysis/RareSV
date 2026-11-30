@@ -1,10 +1,32 @@
 version 1.0
 
+struct SvSkatoRunSettings {
+  String? chromosome_manifest
+  String? cds_gtf
+  String? lof_table
+  String? covariates
+  String? covariate_columns
+  Boolean? lof_missing_as_noncarrier
+  Boolean? missing_pgen_as_reference
+  String? sv_masks
+  Int? window_padding_bp
+  Float? max_alt_af
+  Float? max_missing
+  String? fdr_method
+  Boolean? follow_up
+  String? docker_image
+  String? scan_memory
+  Int? scan_disk_gb
+  String? gather_memory
+  Int? gather_disk_gb
+}
+
 workflow sv_skato {
   input {
-    File chromosome_manifest
+    File? run_manifest
+    File? chromosome_manifest
     File? cds_gtf
-    File lof_table
+    File? lof_table
     File? covariates
     String covariate_columns = ""
     Boolean lof_missing_as_noncarrier = true
@@ -22,10 +44,42 @@ workflow sv_skato {
     Int gather_disk_gb = 20
   }
 
+  if (defined(run_manifest)) {
+    call parse_run_manifest {
+      input:
+        manifest = select_first([run_manifest]),
+        docker_image = docker_image
+    }
+  }
+
+  SvSkatoRunSettings no_overrides = object {}
+  SvSkatoRunSettings overrides = select_first([parse_run_manifest.settings, no_overrides])
+  # Keep the paths as metadata in the parser output. Make them File inputs before the consuming calls.
+  File? manifest_chromosome_path = overrides.chromosome_manifest
+  File? manifest_lof_path = overrides.lof_table
+  File selected_chromosome_manifest = select_first([manifest_chromosome_path, chromosome_manifest])
+  File selected_lof_table = select_first([manifest_lof_path, lof_table])
+  File? selected_cds_gtf = if defined(overrides.cds_gtf) then overrides.cds_gtf else cds_gtf
+  File? selected_covariates = if defined(overrides.covariates) then overrides.covariates else covariates
+  String selected_covariate_columns = select_first([overrides.covariate_columns, covariate_columns])
+  Boolean selected_lof_missing_as_noncarrier = select_first([overrides.lof_missing_as_noncarrier, lof_missing_as_noncarrier])
+  Boolean selected_missing_pgen_as_reference = select_first([overrides.missing_pgen_as_reference, missing_pgen_as_reference])
+  String selected_sv_masks = select_first([overrides.sv_masks, sv_masks])
+  Int selected_window_padding_bp = select_first([overrides.window_padding_bp, window_padding_bp])
+  Float selected_max_alt_af = select_first([overrides.max_alt_af, max_alt_af])
+  Float selected_max_missing = select_first([overrides.max_missing, max_missing])
+  String selected_fdr_method = select_first([overrides.fdr_method, fdr_method])
+  Boolean selected_follow_up = select_first([overrides.follow_up, follow_up])
+  String selected_docker_image = select_first([overrides.docker_image, docker_image])
+  String selected_scan_memory = select_first([overrides.scan_memory, scan_memory])
+  Int selected_scan_disk_gb = select_first([overrides.scan_disk_gb, scan_disk_gb])
+  String selected_gather_memory = select_first([overrides.gather_memory, gather_memory])
+  Int selected_gather_disk_gb = select_first([overrides.gather_disk_gb, gather_disk_gb])
+
   call parse_manifest {
     input:
-      manifest = chromosome_manifest,
-      docker_image = docker_image
+      manifest = selected_chromosome_manifest,
+      docker_image = selected_docker_image
   }
 
   scatter (row in parse_manifest.rows) {
@@ -40,19 +94,19 @@ workflow sv_skato {
         pvar = pvar_file,
         psam = psam_file,
         phenotype_bed = phenotype_bed_file,
-        cds_gtf = cds_gtf,
-        lof_table = lof_table,
-        covariates = covariates,
-        covariate_columns = covariate_columns,
-        lof_missing_as_noncarrier = lof_missing_as_noncarrier,
-        missing_pgen_as_reference = missing_pgen_as_reference,
-        sv_masks = sv_masks,
-        window_padding_bp = window_padding_bp,
-        max_alt_af = max_alt_af,
-        max_missing = max_missing,
-        docker_image = docker_image,
-        task_memory = scan_memory,
-        disk_gb = scan_disk_gb
+        cds_gtf = selected_cds_gtf,
+        lof_table = selected_lof_table,
+        covariates = selected_covariates,
+        covariate_columns = selected_covariate_columns,
+        lof_missing_as_noncarrier = selected_lof_missing_as_noncarrier,
+        missing_pgen_as_reference = selected_missing_pgen_as_reference,
+        sv_masks = selected_sv_masks,
+        window_padding_bp = selected_window_padding_bp,
+        max_alt_af = selected_max_alt_af,
+        max_missing = selected_max_missing,
+        docker_image = selected_docker_image,
+        task_memory = selected_scan_memory,
+        disk_gb = selected_scan_disk_gb
     }
   }
 
@@ -60,14 +114,14 @@ workflow sv_skato {
     input:
       masks = test_chromosome.results,
       manifest = parse_manifest.parsed_manifest,
-      sv_masks = sv_masks,
-      fdr_method = fdr_method,
-      docker_image = docker_image,
-      task_memory = gather_memory,
-      disk_gb = gather_disk_gb
+      sv_masks = selected_sv_masks,
+      fdr_method = selected_fdr_method,
+      docker_image = selected_docker_image,
+      task_memory = selected_gather_memory,
+      disk_gb = selected_gather_disk_gb
   }
 
-  if (follow_up) {
+  if (selected_follow_up) {
     scatter (follow_up_row in gather_results.follow_up_rows) {
       File follow_up_pgen = follow_up_row[1]
       File follow_up_pvar = follow_up_row[2]
@@ -80,29 +134,29 @@ workflow sv_skato {
           pvar = follow_up_pvar,
           psam = follow_up_psam,
           phenotype_bed = follow_up_bed,
-          cds_gtf = cds_gtf,
-          lof_table = lof_table,
-          covariates = covariates,
-          covariate_columns = covariate_columns,
-          lof_missing_as_noncarrier = lof_missing_as_noncarrier,
-          missing_pgen_as_reference = missing_pgen_as_reference,
-          sv_masks = sv_masks,
-          window_padding_bp = window_padding_bp,
-          max_alt_af = max_alt_af,
-          max_missing = max_missing,
+          cds_gtf = selected_cds_gtf,
+          lof_table = selected_lof_table,
+          covariates = selected_covariates,
+          covariate_columns = selected_covariate_columns,
+          lof_missing_as_noncarrier = selected_lof_missing_as_noncarrier,
+          missing_pgen_as_reference = selected_missing_pgen_as_reference,
+          sv_masks = selected_sv_masks,
+          window_padding_bp = selected_window_padding_bp,
+          max_alt_af = selected_max_alt_af,
+          max_missing = selected_max_missing,
           significant_genes = gather_results.significant_genes,
-          docker_image = docker_image,
-          task_memory = scan_memory,
-          disk_gb = scan_disk_gb
+          docker_image = selected_docker_image,
+          task_memory = selected_scan_memory,
+          disk_gb = selected_scan_disk_gb
       }
     }
     call gather_follow_up {
       input:
         files = follow_up_chromosome.results,
         gene_results = gather_results.gene_results,
-        docker_image = docker_image,
-        task_memory = gather_memory,
-        disk_gb = gather_disk_gb
+        docker_image = selected_docker_image,
+        task_memory = selected_gather_memory,
+        disk_gb = selected_gather_disk_gb
     }
   }
 
@@ -112,6 +166,111 @@ workflow sv_skato {
     File gene_results = gather_results.gene_results
     File significant_genes = gather_results.significant_genes
     File? single_variant_results = gather_follow_up.results
+  }
+}
+
+task parse_run_manifest {
+  input {
+    File manifest
+    String docker_image
+  }
+
+  command <<<
+    set -euo pipefail
+    manifest_file='~{sub(manifest, "'", "'\"'\"'")}'
+    printf 'Reading run manifest\n' >&2
+    if [[ "$manifest_file" == *://* || ! -f "$manifest_file" || ! -r "$manifest_file" ]]; then
+      printf 'Localization error for run manifest: file is not readable: %s\n' "$manifest_file" >&2
+      exit 1
+    fi
+
+    LC_ALL=C awk '
+      BEGIN {
+        FS = "\t"
+        register("chromosome_manifest cds_gtf lof_table covariates", "file")
+        register("lof_missing_as_noncarrier missing_pgen_as_reference follow_up", "boolean")
+        register("window_padding_bp scan_disk_gb gather_disk_gb", "integer")
+        register("max_alt_af max_missing", "fraction")
+        register("covariate_columns sv_masks fdr_method docker_image scan_memory gather_memory", "string")
+        print "{"
+      }
+      function register(names, type, list, n, i) {
+        n = split(names, list, " ")
+        for (i = 1; i <= n; i++) types[list[i]] = type
+      }
+      function fail(detail) {
+        print "Invalid run manifest: " detail > "/dev/stderr"
+        failed = 1
+        exit 1
+      }
+      function quote(value, quoted, i, ch) {
+        quoted = "\""
+        for (i = 1; i <= length(value); i++) {
+          ch = substr(value, i, 1)
+          if (ch == "\"" || ch == "\\") quoted = quoted "\\"
+          quoted = quoted ch
+        }
+        return quoted "\""
+      }
+      { sub(/\r$/, "") }
+      NR == 1 {
+        sub(/^\357\273\277/, "", $1)
+        if (NF != 2 || $1 != "parameter" || $2 != "value") fail("expected header parameter<TAB>value")
+        next
+      }
+      /^[[:space:]]*$/ { next }
+      {
+        if (NF != 2) fail("expected two tab-delimited fields at line " NR)
+        key = $1
+        value = $2
+        sub(/^ +/, "", value)
+        sub(/ +$/, "", value)
+        if (!(key in types)) fail("unknown parameter " key " at line " NR)
+        if (seen[key]++) fail("duplicate parameter " key " at line " NR)
+        if (value == "" || value ~ /[[:cntrl:]]/) fail("expected a value for " key " at line " NR)
+        type = types[key]
+        if (type == "file" && value !~ /^gs:\/\/[^\/[:space:]]+\/.+$/) fail("expected a gs:// path for " key)
+        if (type == "boolean" && value !~ /^(true|false)$/) fail("expected true or false for " key)
+        if (type == "integer") {
+          if (value !~ /^[0-9]+$/ || value + 0 > 2147483647 || (value + 0 == 0 && key != "window_padding_bp")) {
+            fail("integer out of range for " key)
+          }
+          value = sprintf("%d", value + 0)
+        }
+        if (type == "fraction") {
+          if (value !~ /^([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?$/ ||
+              value + 0 > 1 || (value + 0 == 0 && key == "max_alt_af")) {
+            fail("fraction out of range for " key)
+          }
+          value = sprintf("%.17g", value + 0)
+        }
+        if (key == "fdr_method" && value != "BH" && value != "storey") fail("expected BH or storey for " key)
+        if (type == "file" || type == "string") value = quote(value)
+        printf "%s%s: %s", count++ ? ",\n" : "", quote(key), value
+      }
+      END {
+        if (failed) exit 1
+        if (!NR) fail("expected header parameter<TAB>value")
+        if (!("chromosome_manifest" in seen)) fail("missing required parameter chromosome_manifest")
+        if (!("lof_table" in seen)) fail("missing required parameter lof_table")
+        if (("covariates" in seen) != ("covariate_columns" in seen)) {
+          fail("supply covariates and covariate_columns together")
+        }
+        print "\n}"
+      }
+    ' < "$manifest_file" > run_settings.json
+    printf 'Validated run manifest\n' >&2
+  >>>
+
+  output {
+    SvSkatoRunSettings settings = read_json("run_settings.json")
+  }
+
+  runtime {
+    docker: docker_image
+    cpu: 1
+    memory: "2 GB"
+    disks: "local-disk 10 SSD"
   }
 }
 

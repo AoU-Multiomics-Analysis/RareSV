@@ -151,6 +151,140 @@ def check_follow_up_rows(document, directory):
     assert output.expr.eval(WDL.Env.Bindings(), stdlib).json == [row]
 
 
+def resolve_run_settings(document, directory, inputs, parsed=None):
+    workflow = document.workflow
+    env = WDL.values_from_json(inputs, workflow.available_inputs, workflow.required_inputs, namespace="sv_skato")
+    stdlib = LocalCommandStdLib("1.0", write_dir=str(directory))
+    for declaration in workflow.inputs:
+        if not env.has_binding(declaration.name):
+            value = declaration.expr.eval(env, stdlib) if declaration.expr else WDL.Value.Null()
+            env = env.bind(declaration.name, value.coerce(declaration.type))
+    env = env.bind("parse_run_manifest.settings", parsed if parsed is not None else WDL.Value.Null())
+    for declaration in workflow.body:
+        if isinstance(declaration, WDL.Tree.Decl):
+            env = env.bind(declaration.name, declaration.expr.eval(env, stdlib).coerce(declaration.type))
+    return env, stdlib
+
+
+def check_run_manifest(document, directory):
+    directory.mkdir()
+    task = next(task for task in document.tasks if task.name == "parse_run_manifest")
+    manifest = directory / "run's settings $(touch unexpected-command).tsv"
+    uri = "gs://test/run.tsv"
+    inputs = {"manifest": uri, "docker_image": "test/image:1"}
+    command = render_command(task, inputs, {uri: manifest}, directory, CloudCommandStdLib)
+    expected = {
+        "chromosome_manifest": "gs://test/chromosomes' $quoted.tsv",
+        "lof_table": "gs://test/lof.tsv.gz",
+        "cds_gtf": "gs://test/genes.gtf.gz",
+        "covariates": 'gs://test/covariates "quoted" \\file.tsv',
+        "covariate_columns": "age,PC1",
+        "lof_missing_as_noncarrier": False,
+        "missing_pgen_as_reference": True,
+        "sv_masks": "DEL,DUP,INS,DEL+DUP,DEL+INS,DUP+INS,DEL+DUP+INS",
+        "window_padding_bp": 0,
+        "max_alt_af": 0.02,
+        "max_missing": 0.0,
+        "fdr_method": "BH",
+        "follow_up": False,
+        "docker_image": "test/image:manifest",
+        "scan_memory": "14 GB",
+        "scan_disk_gb": 151,
+        "gather_memory": "6 GB",
+        "gather_disk_gb": 30,
+    }
+    rows = [f"{key}\t{str(value).lower() if isinstance(value, bool) else value}"
+            for key, value in expected.items()]
+    manifest.write_bytes(("\ufeffparameter\tvalue\r\n" + "\r\n".join(rows)).encode("utf-8"))
+    subprocess.run(["bash", "-c", command], cwd=directory, check=True)
+    assert not (directory / "unexpected-command").exists()
+    settings_type = task.outputs[0].type
+    settings_path = directory / "run_settings.json"
+    parsed = WDL.Value.from_json(settings_type, json.loads(settings_path.read_text(encoding="utf-8")))
+    env, stdlib = resolve_run_settings(document, directory, {"sv_skato.run_manifest": uri}, parsed)
+    for name, value in expected.items():
+        assert env[f"selected_{name}"].json == value, name
+
+    parser_call = next(node for node in document.workflow.body
+                       if isinstance(node, WDL.Tree.Call) and node.name == "parse_manifest")
+    chromosome_input = parser_call.inputs["manifest"].eval(env, stdlib)
+    assert isinstance(chromosome_input, WDL.Value.File)
+    assert chromosome_input.value == expected["chromosome_manifest"]
+    chromosome_manifest = directory / "local chromosomes' file.tsv"
+    chromosome_manifest.write_text("chromosome\tpgen\tpvar\tpsam\tphenotype_bed\n"
+                                   "21\tgs://test/pgen\tgs://test/pvar\tgs://test/psam\tgs://test/bed\n",
+                                   encoding="utf-8")
+    parser = next(t for t in document.tasks if t.name == "parse_manifest")
+    rendered = render_command(parser, {key: expr.eval(env, stdlib).json for key, expr in parser_call.inputs.items()},
+                              {chromosome_input.value: chromosome_manifest}, directory)
+    subprocess.run(["bash", "-c", rendered], cwd=directory, check=True)
+    fields = (directory / "manifest_rows.tsv").read_text(encoding="utf-8").strip().split("\t")
+    assert fields == ["21", "gs://test/pgen", "gs://test/pvar", "gs://test/psam", "gs://test/bed"]
+
+    scatter = next(node for node in document.workflow.body if isinstance(node, WDL.Tree.Scatter))
+    scan_call = next(node for node in scatter.body if isinstance(node, WDL.Tree.Call))
+    row = WDL.Value.Array(WDL.Type.String(), [WDL.Value.String(field) for field in fields])
+    scan_env = env.bind(scatter.variable, row)
+    for declaration in scatter.body:
+        if isinstance(declaration, WDL.Tree.Decl):
+            value = declaration.expr.eval(scan_env, stdlib)
+            scan_env = scan_env.bind(declaration.name, value.coerce(declaration.type))
+    for name in ("lof_table", "cds_gtf", "covariates"):
+        value = scan_call.inputs[name].eval(scan_env, stdlib)
+        assert isinstance(value, WDL.Value.File)
+        assert value.value == expected[name]
+    scan_inputs = {key: expr.eval(scan_env, stdlib).json for key, expr in scan_call.inputs.items()}
+    scan_inputs["significant_genes"] = None
+    paths = {scan_inputs[key]: directory / f"local {key}'s file"
+             for key in ("pgen", "pvar", "psam", "phenotype_bed", "lof_table", "cds_gtf", "covariates")}
+    for path in paths.values():
+        path.touch()
+    scan = next(t for t in document.tasks if t.name == "test_chromosome")
+    args = render_and_capture(scan, scan_inputs, paths, directory, CloudCommandStdLib)
+    for flag, key in (("--lof", "lof_table"), ("--gtf", "cds_gtf"), ("--covariates", "covariates")):
+        assert args[args.index(flag) + 1] == str(paths[expected[key]])
+    assert args[args.index("--sv-masks") + 1] == expected["sv_masks"]
+    assert "--missing-pgen-as-reference" in args
+    assert "--unknown-unlisted-lof" in args
+
+    env, _ = resolve_run_settings(document, directory, {"sv_skato.run_manifest": uri, "sv_skato.follow_up": True},
+                                  parsed)
+    assert not env["selected_follow_up"].value
+
+    manifest.write_text("parameter\tvalue\n" + "\n".join(rows[:2]), encoding="utf-8")
+    subprocess.run(["bash", "-c", command], cwd=directory, check=True)
+    parsed = WDL.Value.from_json(settings_type, json.loads(settings_path.read_text(encoding="utf-8")))
+    env, _ = resolve_run_settings(document, directory, {"sv_skato.run_manifest": uri}, parsed)
+    assert env["selected_docker_image"].value == "epadhi/raresv:main"
+    assert not env["selected_missing_pgen_as_reference"].value
+    assert isinstance(env["selected_cds_gtf"], WDL.Value.Null)
+
+    direct = {"sv_skato.chromosome_manifest": uri, "sv_skato.lof_table": "gs://test/direct-lof",
+              "sv_skato.missing_pgen_as_reference": True}
+    env, _ = resolve_run_settings(document, directory, direct)
+    assert env["selected_chromosome_manifest"].value == uri
+    assert env["selected_lof_table"].value == direct["sv_skato.lof_table"]
+    assert env["selected_missing_pgen_as_reference"].value
+
+    for lines, error in [
+        ([], "expected header"),
+        ([rows[0]], "missing required parameter lof_table"),
+        (rows[:2] + [rows[0]], "duplicate parameter chromosome_manifest"),
+        (rows[:2] + ["sv_maks\tINS"], "unknown parameter sv_maks"),
+        (rows[:2] + ["max_missing\t1.3"], "max_missing"),
+        (rows[:2] + ["window_padding_bp\t2.5"], "window_padding_bp"),
+        (rows[:2] + ["follow_up\tyes"], "follow_up"),
+        (rows[:2] + ["covariates\tgs://test/covariates"], "covariates and covariate_columns"),
+        ([rows[0], "lof_table\t/local/lof.tsv"], "expected a gs:// path for lof_table"),
+    ]:
+        manifest.write_text("parameter\tvalue\n" + "\n".join(lines) if lines else "", encoding="utf-8")
+        result = subprocess.run(["bash", "-c", command], cwd=directory, capture_output=True, text=True)
+        assert result.returncode and error in result.stderr, result.stderr
+    unresolved = render_command(task, inputs, {uri: uri}, directory)
+    result = subprocess.run(["bash", "-c", unresolved], cwd=directory, capture_output=True, text=True)
+    assert result.returncode and "Localization error for run manifest" in result.stderr
+
+
 def check_manifest(document, directory):
     manifest = directory / "chr21 manifest's $quoted path.tsv"
     uri = "gs://test/chr21_manifest.tsv"
@@ -241,6 +375,7 @@ def main():
         files = check_manifest(document, Path(temp))
         check_commands(document, Path(temp), files)
         check_follow_up_rows(document, Path(temp))
+        check_run_manifest(document, Path(temp) / "run-manifest")
     print("PASS: workflow-scope file creation, TSV validation, and cloud-to-task file localization.")
 
 

@@ -2,6 +2,24 @@
 
 Use [sv_skato.wdl](../wdl/sv_skato.wdl) with Cromwell. The WDL uses version 1.0 and defaults to the Docker Hub image `epadhi/raresv:main`.
 
+## Run manifest
+
+Use a tab-delimited `run_manifest` to set up a run in one file. Use the header `parameter` and `value`. The required rows are `chromosome_manifest` and `lof_table`. The chromosome manifest still lists each chromosome's expression BED and PLINK files.
+
+```tsv
+parameter	value
+chromosome_manifest	gs://BUCKET/chromosomes.tsv
+lof_table	gs://BUCKET/lof_carriers.tsv.gz
+sv_masks	DEL,DUP,INS,DEL+DUP,DEL+INS,DUP+INS,DEL+DUP+INS
+window_padding_bp	1000000
+```
+
+Use `gs://` URLs for file rows. Use each parameter name once, without the `sv_skato.` prefix. Omit rows for optional values that you want to leave blank or at their defaults. To use covariates, include both `covariates` and `covariate_columns`. Write Boolean values as `true` or `false`.
+
+The optional rows are `cds_gtf`, `covariates`, `covariate_columns`, `lof_missing_as_noncarrier`, `missing_pgen_as_reference`, `sv_masks`, `window_padding_bp`, `max_alt_af`, `max_missing`, `fdr_method`, `follow_up`, `docker_image`, `scan_memory`, `scan_disk_gb`, `gather_memory`, and `gather_disk_gb`. The manifest parser uses the WDL's `docker_image` input. The `docker_image` row applies to the chromosome parser and analysis tasks.
+
+Upload the TSV to Cloud Storage, then enter its URI in `sv_skato.run_manifest` in **New job → Prepare inputs**. A row in the run manifest takes precedence over the matching workflow form field. For command-line Cromwell, set `sv_skato.run_manifest` in the input JSON to the URI of the TSV.
+
 ## Prepare the phenotype BED files
 
 If your expression scores are in a wide TSV, use [the BED splitter](../scripts/split_phenotype_bed.R) to make one `.bed.gz` per chromosome. The expression table needs `gene_id` and one column per participant. The TSS table needs `gene_id`, `chrom`, and `tss_1based`.
@@ -42,9 +60,9 @@ plink2 --vcf chr21.reference_gt.vcf.gz --vcf-half-call missing \
   --make-pgen pvar-cols=xheader,qual,filter,info --out chr21
 ```
 
-Store the TSV in Cloud Storage. In the workflow form, set `chromosome_manifest` to its `gs://` URI. In Researcher Workbench, enter it in **New job → Prepare inputs**. The manifest task checks the header, checks for duplicate chromosomes, and requires a `gs://` URI in each file column. Cromwell localizes each chromosome's data files as explicit `File` inputs for the scan.
+Store the TSV in Cloud Storage. Use its `gs://` URI in the `chromosome_manifest` row of the run manifest or in the direct `chromosome_manifest` workflow input. The chromosome manifest task checks the header, checks for duplicate chromosomes, and requires a `gs://` URI in each file column. Cromwell localizes each chromosome's data files as explicit `File` inputs for the scan.
 
-For command-line Cromwell submissions, use [the input generator](../scripts/prepare_sv_skato_inputs.py) to write the inputs JSON. The `chromosome_manifest` value is the URI of the TSV.
+For command-line Cromwell submissions that use direct inputs, use [the input generator](../scripts/prepare_sv_skato_inputs.py) to write the inputs JSON.
 
 ```sh
 python3 scripts/prepare_sv_skato_inputs.py \
