@@ -15,7 +15,7 @@ def main():
     parser.add_argument("--lof-table", required=True)
     parser.add_argument("--missing-pgen-as-reference", action="store_true",
                         help="Treat all missing PGEN hard calls as reference before genotype QC")
-    parser.add_argument("--docker-image", help="Override the WDL's default RareSV image")
+    parser.add_argument("--docker-image", required=True, help="RareSV image with BY and TreeBH support")
     parser.add_argument("--covariates")
     parser.add_argument("--covariate-columns", help="Comma-delimited column names")
     parser.add_argument("--fdr-method", choices=("storey", "BH"), default="storey")
@@ -33,9 +33,8 @@ def main():
         "sv_skato.chromosome_manifest": args.manifest,
         "sv_skato.lof_table": args.lof_table,
         "sv_skato.fdr_method": args.fdr_method,
+        "sv_skato.docker_image": args.docker_image,
     }
-    if args.docker_image:
-        inputs["sv_skato.docker_image"] = args.docker_image
     if args.missing_pgen_as_reference:
         inputs["sv_skato.missing_pgen_as_reference"] = True
     if args.sv_masks is not None:

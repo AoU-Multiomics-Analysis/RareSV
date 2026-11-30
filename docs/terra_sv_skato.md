@@ -1,6 +1,6 @@
 # LoF-adjusted SV SKAT-O on Terra and Researcher Workbench
 
-Use [sv_skato.wdl](../wdl/sv_skato.wdl) with Cromwell. The WDL uses version 1.0 and defaults to `docker.io/epadhi/raresv:workbench-sv-masks-b0cc7fc`. This image includes `R.utils` for gzipped LoF tables. Set `docker_image` if you need a different image.
+Use [sv_skato.wdl](../wdl/sv_skato.wdl) with Cromwell. The WDL uses version 1.0. Set `docker_image` to the RareSV image tag built from this workflow revision. The image must contain the gene-level BY screen and the variant-level TreeBH correction.
 
 ## Prepare the phenotype BED files
 
@@ -50,10 +50,11 @@ For command-line Cromwell submissions, use [the input generator](../scripts/prep
 python3 scripts/prepare_sv_skato_inputs.py \
   --manifest gs://BUCKET/chromosomes.tsv \
   --lof-table gs://BUCKET/lof_carriers.tsv \
+  --docker-image ghcr.io/aou-multiomics-analysis/raresv:COMMIT_SHA \
   --output sv_skato.inputs.json
 ```
 
-Add `--covariates gs://BUCKET/covariates.tsv --covariate-columns age,PC1,PC2` if needed. Use `--docker-image` to override the default image. Set scan disk and memory to fit the largest chromosome fileset and phenotype BED.
+Replace `COMMIT_SHA` with the tag from a successful build. Add `--covariates gs://BUCKET/covariates.tsv --covariate-columns age,PC1,PC2` if needed. Set scan disk and memory to fit the largest chromosome fileset and phenotype BED.
 
 ## Model and outputs
 
@@ -74,11 +75,13 @@ For a symbolic deletion or duplication, `SVLEN` must give the length of the affe
 - `mask_results.tsv` gives raw SKAT-O p-values, sample and SV counts, and mask status. An empty mask has no p-value.
 - `gene_results.tsv` gives the equal-weight Cauchy p-value per gene and `by_padj`, the Benjamini–Yekutieli adjusted p-value across all chromosomes. The `q_value` column reports Storey q-values by default. Set `fdr_method` to `BH` to report Benjamini–Hochberg adjusted p-values in that column. If the Storey estimate fails, the task logs the reason and returns missing q-values.
 - `significant_genes.tsv` contains genes with `by_padj <= 0.05`. These genes enter single-variant follow-up.
-- `single_variant_results.tsv` contains one row per gene and SV tested in the follow-up. It gives the SV ID and type, the masks that tested it, the dosage effect and 95% confidence interval, the nominal regression p-value, and the parent gene p-value and q-value. The `sv_length_bp` column gives the length recorded in `INFO/SVLEN` as a positive value. It contains `NA` when the PVAR has no valid length for that record.
+- `single_variant_results.tsv` contains one row per gene and SV tested in the follow-up. It gives the SV ID and type, the masks that tested it, the dosage effect and 95% confidence interval, and the parent gene p-value and q-value. `p_value` gives the nominal regression p-value. `tree_padj` gives the TreeBH adjusted p-value after the BY screen at 5%. `tree_significant` is `TRUE` if `tree_padj <= 0.05`. The `sv_length_bp` column gives the length recorded in `INFO/SVLEN` as a positive value. It contains `NA` when the PVAR has no valid length for that record.
 
 A gene with one valid mask and no failed masks keeps its mask p-value. A gene with a failed mask has status `incomplete`. It stays in the FDR family at p=1 with missing values in the reported p-value and adjusted columns. A gene with no eligible SV test has status `no_test` and is outside the FDR family.
 
-Follow-up runs by default after the gene-level FDR step. Cromwell starts one follow-up task per chromosome with significant genes. The task refits the masks for those genes to recover which SVs SKAT-O used. It fits each gene and SV pair once with the same samples, genotype handling, and covariates, including LoF status when it varies. The variant p-values are nominal because the same data selected the genes. If no genes pass FDR, the combined follow-up table contains only its header. Set `follow_up = false` in Workbench or pass `--no-follow-up` to the input generator to skip this step.
+Follow-up runs by default after the gene-level FDR step. Cromwell starts one follow-up task per chromosome with significant genes. The task refits the masks for those genes to recover which SVs SKAT-O used. It fits each gene and SV pair once with the same samples, genotype handling, and covariates, including LoF status when it varies. If no genes pass FDR, the combined follow-up table contains only its header. Set `follow_up = false` in Workbench or pass `--no-follow-up` to the input generator to skip this step.
+
+The gather task applies [TreeBH for arbitrary dependence](https://arxiv.org/pdf/1705.07529#page=20). It applies BH within each selected gene and multiplies the adjusted p-values by `G / R` and the harmonic number at `G * m`. `G` is the size of the BY family, `R` is the number of genes that passed BY, and `m` is the number of SVs in that gene's follow-up. The task counts failed regressions in `m` at p=1 and reports their adjusted p-values as `NA`. With valid input p-values, the variant-level target is the expected average of the false discovery proportions across BY-selected genes.
 
 ## Verification
 

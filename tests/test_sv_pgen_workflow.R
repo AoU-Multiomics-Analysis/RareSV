@@ -171,6 +171,27 @@ storey <- .sv_pgen_gene_results(storey_rows)
 stopifnot(all(storey$fdr_method == "storey"), all(is.finite(storey$q_value)),
           isTRUE(all.equal(storey$q_value, qvalue::qvalue(uniform_p, lfdr.out = FALSE)$qvalues)))
 
+tree_genes <- tibble(
+  gene_id = paste0("g", 1:6),
+  status = c(rep("ok", 4), "incomplete", "no_test"),
+  by_padj = c(.003, .005, .006, .3, NA, NA)
+)
+tree_rows <- tibble(
+  gene_id = c("g1", "g2", "g1", "g3", "g1"),
+  variant_id = c("v1", "v1", "v2", NA, "v3"),
+  p_value = c(.001, .01, .04, NA, NA),
+  status = c("ok", "ok", "ok", "error", "error")
+)
+tree <- .sv_pgen_tree_fdr(tree_rows, tree_genes)
+stopifnot(
+  identical(select(tree, all_of(names(tree_rows))), tree_rows),
+  isTRUE(all.equal(tree$tree_padj, c(.003 * 5/3 * sum(1 / (1:15)), .01 * 5/3 * sum(1 / (1:5)),
+                                   .06 * 5/3 * sum(1 / (1:15)), NA, NA))),
+  identical(tree$tree_significant, c(TRUE, TRUE, FALSE, FALSE, FALSE)),
+  inherits(try(.sv_pgen_tree_fdr(bind_rows(tree_rows, tree_rows[1L, ]), tree_genes), silent = TRUE), "try-error"),
+  inherits(try(.sv_pgen_tree_fdr(filter(tree_rows, gene_id != "g3"), tree_genes), silent = TRUE), "try-error")
+)
+
 test_pgen_cli <- function() {
   script <- normalizePath("R/sv_pgen_workflow.R")
   runner <- file.path(R.home("bin"), "Rscript")
@@ -208,16 +229,29 @@ test_pgen_cli <- function() {
   stopifnot(is.null(attr(result, "status")))
   empty <- read_tsv("single_variant_results.tsv", show_col_types = FALSE)
   stopifnot(nrow(empty) == 0L, identical(names(empty), names(.sv_pgen_empty_followup())))
+  write_tsv(mutate(genes, by_padj = if_else(significant, .051, by_padj), significant = FALSE), "no-hits.tsv")
+  result <- run("gather-follow-up", "--follow-up-list", "empty-list.txt", "--gene-results", "no-hits.tsv")
+  stopifnot(is.null(attr(result, "status")))
+  empty <- read_tsv("single_variant_results.tsv", show_col_types = FALSE)
+  stopifnot(nrow(empty) == 0L,
+            identical(names(empty), c(names(.sv_pgen_empty_followup()), "tree_padj", "tree_significant")))
   follow_rows <- follow %>%
     mutate(gene_id = "g1", gene_symbol = "A", chromosome = "1", .before = 1L)
   write_tsv(mutate(follow_rows[1L, ], sv_length_bp = 17), "new-follow-up.tsv")
   write_tsv(select(follow_rows[2L, ], -any_of("sv_length_bp")), "old-follow-up.tsv")
   writeLines(c("new-follow-up.tsv", "old-follow-up.tsv"), "follow-up-list.txt")
-  result <- run("gather-follow-up", "--follow-up-list", "follow-up-list.txt")
+  result <- run("gather-follow-up", "--follow-up-list", "follow-up-list.txt", "--gene-results", "gene_results.tsv")
   stopifnot(is.null(attr(result, "status")))
   combined <- read_tsv("single_variant_results.tsv", show_col_types = FALSE)
   stopifnot(identical(combined$variant_id, c("del", "dup")),
-            identical(combined$sv_length_bp, c(17, NA_real_)))
+            identical(combined$sv_length_bp, c(17, NA_real_)),
+            isTRUE(all.equal(combined$p_value, follow_rows$p_value)),
+            isTRUE(all.equal(combined$tree_padj, c(NA, min(1, follow_rows$p_value[2L] * 2 * 3 * sum(1 / (1:6)))))),
+            identical(combined$tree_significant, coalesce(combined$tree_padj <= .05, FALSE)))
+  write_tsv(select(genes, -by_padj), "legacy-genes.tsv")
+  legacy <- run("gather-follow-up", "--follow-up-list", "follow-up-list.txt", "--gene-results", "legacy-genes.tsv")
+  stopifnot(attr(legacy, "status") != 0L,
+            any(grepl("Gene results must contain BY", legacy, fixed = TRUE)))
   unresolved <- run("scan", "--pgen", "gs://test/genotypes.pgen")
   stopifnot(attr(unresolved, "status") != 0L,
             any(grepl("Localization error for PGEN: unresolved URI", unresolved, fixed = TRUE)))
@@ -237,6 +271,10 @@ test_pgen_cli <- function() {
   unresolved <- run("gather-follow-up", "--follow-up-list", "files.txt")
   stopifnot(attr(unresolved, "status") != 0L,
             any(grepl("Localization error for single-variant results: unresolved URI", unresolved, fixed = TRUE)))
+  unresolved <- run("gather-follow-up", "--follow-up-list", "empty-list.txt",
+                    "--gene-results", "gs://test/gene_results.tsv")
+  stopifnot(attr(unresolved, "status") != 0L,
+            any(grepl("Localization error for gene results: unresolved URI", unresolved, fixed = TRUE)))
 }
 test_pgen_cli()
 

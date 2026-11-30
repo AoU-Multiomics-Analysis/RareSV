@@ -225,6 +225,45 @@
     arrange(is.na(p_value), p_value, gene_id)
 }
 
+.sv_pgen_tree_fdr <- function(results, genes) {
+  if (!all(c("gene_id", "status", "by_padj") %in% names(genes)) ||
+      anyNA(genes$gene_id) || anyDuplicated(genes$gene_id) ||
+      any(!genes$status %in% c("ok", "incomplete", "no_test"))) {
+    stop("Gene results must contain BY adjusted p-values and one row per gene.")
+  }
+  n_genes <- sum(genes$status != "no_test")
+  selected <- filter(genes, status == "ok", by_padj <= 0.05)$gene_id
+  n_selected <- length(selected)
+  if (!setequal(results$gene_id, selected)) {
+    stop("Follow-up results must cover exactly the genes selected by BY.")
+  }
+
+  tested <- results %>% filter(!is.na(variant_id)) %>%
+    select(gene_id, variant_id, status, p_value)
+  keys <- c("gene_id", "variant_id")
+  if (anyDuplicated(tested[keys])) stop("Follow-up results contain duplicate gene–SV pairs.")
+  message("TreeBH: BY selected ", n_selected, " of ", n_genes, " genes.")
+  if (!nrow(tested)) {
+    return(mutate(results, tree_padj = NA_real_, tree_significant = FALSE))
+  }
+
+  adjusted <- tested %>%
+    group_by(gene_id) %>%
+    mutate(
+      # Count failed regressions in the BH family at p=1, but report missing adjusted p-values.
+      valid = status %in% "ok" & is.finite(p_value) & between(p_value, 0, 1),
+      bh = stats::p.adjust(if_else(valid, p_value, NA_real_), method = "BH", n = n()),
+      # TreeBH for arbitrary dependence uses the harmonic number at genes × variants.
+      harmonic = digamma(as.double(n_genes) * n() + 1) - digamma(1),
+      tree_padj = pmin(1, bh * (n_genes / n_selected) * harmonic)
+    ) %>%
+    ungroup() %>%
+    select(all_of(keys), tree_padj)
+  results %>%
+    left_join(adjusted, by = keys) %>%
+    mutate(tree_significant = coalesce(tree_padj <= 0.05, FALSE))
+}
+
 .sv_pgen_read_tsv <- function(path, ..., colClasses = "character", sep = "\t") {
   data.table::fread(file = path, sep = sep, header = TRUE, quote = "", check.names = FALSE,
                    colClasses = colClasses, showProgress = FALSE, ...) %>%
@@ -474,18 +513,28 @@
       message("Selected ", nrow(follow_up), " chromosomes for follow-up.")
     }
   } else {
-    options <- list(option("--follow-up-list"))
+    options <- list(option("--follow-up-list"), option("--gene-results"))
     opt <- optparse::parse_args(optparse::OptionParser(option_list = options), args = args[-1L],
                                convert_hyphens_to_underscores = TRUE)
+    gene_path <- if (!is.null(opt$gene_results)) .sv_local_input(opt$gene_results, "gene results")
     paths <- readLines(.sv_local_input(opt$follow_up_list, "follow-up file list"), warn = FALSE)
     paths <- map_chr(paths, .sv_local_input, label = "single-variant results")
     shards <- map(paths, ~ readr::read_tsv(.x, col_types = readr::cols(
       .default = readr::col_guess(), gene_id = readr::col_character(),
       gene_symbol = readr::col_character(), chromosome = readr::col_character(),
       variant_id = readr::col_character(), CHROM = readr::col_character(),
-      REF = readr::col_character(), ALT = readr::col_character()
+      REF = readr::col_character(), ALT = readr::col_character(), p_value = readr::col_double()
     )))
     results <- bind_rows(.sv_pgen_empty_followup(), shards)
+    if (!is.null(gene_path)) {
+      genes <- readr::read_tsv(gene_path, col_types = readr::cols(
+        .default = readr::col_skip(), gene_id = readr::col_character(),
+        status = readr::col_character(), by_padj = readr::col_double()
+      ))
+      results <- .sv_pgen_tree_fdr(results, genes)
+      hits <- filter(results, tree_significant)
+      message("TreeBH at 5%: ", nrow(hits), " gene–SV hits across ", n_distinct(hits$gene_id), " genes.")
+    }
     readr::write_tsv(results, "single_variant_results.tsv")
     message("Gathered ", nrow(results), " single-variant follow-up rows.")
   }
