@@ -22,7 +22,7 @@ chromosome	pgen	pvar	psam	phenotype_bed
 2	gs://BUCKET/chr2.pgen	gs://BUCKET/chr2.pvar	gs://BUCKET/chr2.psam	gs://BUCKET/expression_chr2.bed.gz
 ```
 
-- Use one PLINK 2 fileset per chromosome. The `.pvar` must have a `#CHROM` header and preserve the original ALT alleles. Keep `INFO/END` for symbolic deletions and duplications. The pipeline uses the same affected-span rules as the VCF helper. It logs the count of records with unresolved spans.
+- Use one PLINK 2 fileset per chromosome. The `.pvar` must have a `#CHROM` header and preserve the original ALT alleles. Keep `INFO/SVLEN` and `INFO/END` for symbolic deletions and duplications. The scan logs the count of records with unresolved spans.
 - The scan keeps unique PVAR IDs. For missing or repeated IDs, it uses `pvar:<chromosome>:<record number>` in the follow-up table. Record numbers start at 1 and exclude header lines. The scan adds a numeric suffix if the generated ID matches a source ID. Use the original PVAR for the run to trace these records.
 - The pipeline reads diploid hard calls with `pgenlibr`. Missing hard calls remain missing by default. If every missing hard call represents a confirmed noncarrier, set `missing_pgen_as_reference` to `true` in Workbench or pass `--missing-pgen-as-reference` to the input generator. The scan uses dosage zero for all missing SV hard calls before genotype QC.
 - Each phenotype BED starts with `#chr`, `start`, `end`, and `gene_id`, followed by one column per participant and an optional `gene_symbol` column. Use one row per gene and the same chromosome as the PLINK fileset. The sample column names must match `IID` in the PSAM. Plain `.bed` and gzip-compressed `.bed.gz` files are accepted.
@@ -65,9 +65,11 @@ Each scan matches PSAM IIDs to finite trait scores, then applies the covariate f
 
 Set `sv_masks` in Workbench or pass `--sv-masks` to the input generator. The default is `DEL,DUP,DEL+DUP`. Separate masks with commas and join types within a mask with `+`. For example, `DEL,DUP,DEL+DUP,INS` adds an insertion-only mask, and `DEL,DUP,INS,DEL+DUP+INS` includes a pooled mask for all three types. ACAT combines the available p-values from the selected masks, and follow-up uses the same masks.
 
-The workflow uses the PVAR `POS` as a one-base anchor for each insertion. It takes the type from `INFO/SVTYPE` when present. If that tag is missing, it checks symbolic `ALT`, then IDs in `chr<chromosome>-<position>-<type>-<length>` format. For example, `chr13-113812823-INS-22` gives type `INS`.
+The workflow takes the type from `INFO/SVTYPE` when present. If that tag is missing, it checks symbolic `ALT`, then IDs in `chr<chromosome>-<position>-<type>-<length>` format. For example, `chr13-113812823-INS-22` gives type `INS`.
 
 If these fields give no type, the workflow compares `REF` and `ALT`. It identifies a simple insertion or deletion when the longer allele retains the shorter allele at one end. This rule applies at any variant length.
+
+For a symbolic deletion or duplication, `SVLEN` must give the length of the affected reference segment. The scan uses bases `POS + 1` through `POS + abs(SVLEN)`, inclusive. If it cannot use `SVLEN`, it uses `END` as the last base. Sequence-resolved deletions use the span from `REF` and `ALT`. Insertions use `POS` as a one-base anchor.
 
 - `mask_results.tsv` gives raw SKAT-O p-values, sample and SV counts, and mask status. An empty mask has no p-value.
 - `gene_results.tsv` gives the equal-weight Cauchy p-value per gene and one FDR correction across all chromosomes. Storey q-values are the default. Set `fdr_method` to `BH` to use Benjamini–Hochberg. If the Storey estimate fails, the task logs the reason and returns missing q-values.

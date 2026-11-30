@@ -73,6 +73,18 @@ annotated_hits <- .sv_pgen_interval_links(annotated_pvar, insertion_windows, .sv
 stopifnot(identical(annotated_hits$pgen_index, 1:3),
           identical(annotated_hits$sv_type, c("INS", "DEL", "DUP")),
           all(annotated_hits$gene_id == "anchor"))
+
+span_pvar <- tibble(
+  CHROM = "1", POS = 100L, ID = paste0("sv", 1:6), REF = "N",
+  ALT = c("<DEL>", "<DUP>", "<DEL>", "<DUP>", "<DUP>", "<INS>"),
+  INFO = c("SVLEN=-22;END=101", "SVLEN=22", "END=101", "SVLEN=0;END=101",
+           "SVLEN=2147483647;END=101", "SVLEN=22;END=122")
+)
+span_windows <- tibble(gene_id = c("anchor", "first", "last", "outside"), chrom = "chr1",
+                       start = c(100L, 101L, 122L, 123L), end = start)
+span_hits <- .sv_pgen_interval_links(span_pvar, span_windows, .sv_pgen_parse_masks("DEL,DUP,INS"))
+stopifnot(identical(split(span_hits$pgen_index, span_hits$gene_id),
+                    list(anchor = 6L, first = 1:5, last = 1:2)))
 for (bad in c("", "DEL,,INS", "DEL+DEL", "DEL+DUP,DUP+DEL", "BND")) {
   stopifnot(inherits(try(.sv_pgen_parse_masks(bad), silent = TRUE), "try-error"))
 }

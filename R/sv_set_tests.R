@@ -684,17 +684,23 @@ read_cds_gtf <- function(gtf_file) {
   replace(length_bp, !is.finite(length_bp) | length_bp == 0 | length_bp > .Machine$integer.max, NA_real_)
 }
 
-.sv_cds_spans <- function(raw, record_type = .sv_type_from_vcf(raw)) {
+.sv_cds_spans <- function(raw, record_type = .sv_type_from_vcf(raw), prefer_svlen = FALSE) {
   supported <- record_type$sv_type %in% c("DEL", "DUP", "INV")
   symbolic <- record_type$symbolic_alt
   pos <- as.integer(raw$POS)
-  info_end <- .sv_info_end(raw$INFO)
+  span_end <- .sv_info_end(raw$INFO)
+  if (prefer_svlen) {
+    length_rows <- which(symbolic & record_type$sv_type %in% c("DEL", "DUP"))
+    length_end <- pos[length_rows] + .sv_info_svlen(raw$INFO[length_rows])
+    usable <- which(length_end <= .Machine$integer.max)
+    span_end[length_rows[usable]] <- length_end[usable]
+  }
   start <- end <- rep(NA_integer_, nrow(raw))
 
-  # Symbolic POS is the padding base and END is inclusive.
-  with_end <- which(supported & symbolic & info_end > pos & info_end <= .Machine$integer.max)
+  # Symbolic POS is the padding base. The span end is inclusive.
+  with_end <- which(supported & symbolic & span_end > pos & span_end <= .Machine$integer.max)
   start[with_end] <- pos[with_end] + 1L
-  end[with_end] <- as.integer(info_end[with_end])
+  end[with_end] <- as.integer(span_end[with_end])
 
   # For simple literal deletions, remove the shared prefix or suffix.
   ref <- toupper(raw$REF)

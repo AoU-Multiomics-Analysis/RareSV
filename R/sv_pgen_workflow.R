@@ -47,7 +47,7 @@
 
 .sv_pgen_interval_links <- function(pvar, intervals, masks = .sv_pgen_masks) {
   record_type <- .sv_type_from_vcf(pvar, prefer_info_type = TRUE, min_sequence_length_bp = NULL)
-  spans <- .sv_cds_spans(pvar, record_type) %>%
+  spans <- .sv_cds_spans(pvar, record_type, prefer_svlen = TRUE) %>%
     mutate(pgen_index = row_number(), chrom = .sv_pgen_chr(CHROM)) %>%
     filter(sv_type %in% unlist(masks, use.names = FALSE), !is.na(ALT), !str_detect(ALT, ","))
   # Use the reference anchor for INS. Inserted sequence has no reference span.
@@ -58,9 +58,9 @@
   unresolved <- sum(spans$span_status == "unresolved_span")
   if (unresolved) {
     if (!any(spans$span_status == "ok")) {
-      stop("No DEL/DUP spans could be resolved from the PVAR. Preserve INFO/END for symbolic SVs.")
+      stop("No DEL/DUP spans could be resolved from the PVAR. Supply INFO/SVLEN or INFO/END for symbolic SVs.")
     }
-    warning("Excluded ", unresolved, " DEL/DUP records with unresolved spans. Check PVAR INFO/END.",
+    warning("Excluded ", unresolved, " DEL/DUP records with unresolved spans. Check PVAR INFO/SVLEN and INFO/END.",
             call. = FALSE)
   }
   spans <- filter(spans, span_status == "ok")

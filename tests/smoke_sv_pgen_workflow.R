@@ -42,11 +42,11 @@ run_smoke <- function() {
     sv_types <- c("DEL", "DEL", "DUP", "DUP", "DEL")
     writeLines(c("##fileformat=VCFv4.2",
                  '##INFO=<ID=END,Number=1,Type=Integer,Description="End position">',
-                 '##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="SV length">',
+                 '##INFO=<ID=SVLEN,Number=A,Type=Integer,Description="SV length">',
                  '##INFO=<ID=SVTYPE,Number=1,Type=String,Description="SV type">',
                  "#CHROM\tPOS\tID\tREF\tALT\tINFO",
-                 sprintf("%d\t%d\tsv%d\tN\t<%s>\tSVTYPE=%s;END=%d;SVLEN=%d%s", chr, c(98:101, 147), 1:5,
-                         sv_types, sv_types, c(115:118, 160),
+                 sprintf("%d\t%d\tsv%d\tN\t<%s>\tSVTYPE=%s;%sSVLEN=%d%s", chr, c(98:101, 147), 1:5,
+                         sv_types, sv_types, c("END=115;", "END=116;", "", "END=118;", "END=160;"),
                          c(-17L, -17L, 17L, 17L, -13L),
                          c(rep("", 4), ";EXAMPLE=1,2")),
                  sprintf("%d\t101\tsv6\t%s\tSVLEN=57", chr, insertion_alleles)), pvar)
