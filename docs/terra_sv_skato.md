@@ -1,6 +1,6 @@
 # LoF-adjusted SV SKAT-O on Terra and Researcher Workbench
 
-Use [sv_skato.wdl](../wdl/sv_skato.wdl) with Cromwell. The WDL uses version 1.0 and defaults to `docker.io/epadhi/raresv:workbench-sv-masks-b0cc7fc`. This image includes `R.utils` for gzipped LoF tables. Set `docker_image` if you need a different image.
+Use [sv_skato.wdl](../wdl/sv_skato.wdl) with Cromwell. The WDL uses version 1.0 and defaults to the Docker Hub image `epadhi/raresv:main`.
 
 ## Prepare the phenotype BED files
 
@@ -22,7 +22,8 @@ chromosome	pgen	pvar	psam	phenotype_bed
 2	gs://BUCKET/chr2.pgen	gs://BUCKET/chr2.pvar	gs://BUCKET/chr2.psam	gs://BUCKET/expression_chr2.bed.gz
 ```
 
-- Use one PLINK 2 fileset per chromosome. The `.pvar` must have a `#CHROM` header and preserve the original ALT alleles. Keep `INFO/END` for symbolic deletions and duplications. The pipeline uses the same affected-span rules as the VCF helper. It logs the count of records with unresolved spans.
+- Use one PLINK 2 fileset per chromosome. The `.pvar` must have a `#CHROM` header and preserve the original ALT alleles. Keep `INFO/SVLEN` and `INFO/END` for symbolic deletions and duplications. The scan logs the count of records with unresolved spans.
+- The scan keeps unique PVAR IDs. For missing or repeated IDs, it uses `pvar:<chromosome>:<record number>` in the follow-up table. Record numbers start at 1 and exclude header lines. The scan adds a numeric suffix if the generated ID matches a source ID. Use the original PVAR for the run to trace these records.
 - The pipeline reads diploid hard calls with `pgenlibr`. Missing hard calls remain missing by default. If every missing hard call represents a confirmed noncarrier, set `missing_pgen_as_reference` to `true` in Workbench or pass `--missing-pgen-as-reference` to the input generator. The scan uses dosage zero for all missing SV hard calls before genotype QC.
 - Each phenotype BED starts with `#chr`, `start`, `end`, and `gene_id`, followed by one column per participant and an optional `gene_symbol` column. Use one row per gene and the same chromosome as the PLINK fileset. The sample column names must match `IID` in the PSAM. Plain `.bed` and gzip-compressed `.bed.gz` files are accepted.
 - Use the same reference assembly for the phenotype BED and the PVAR. Use that assembly for the GTF if you supply one.
@@ -52,7 +53,7 @@ python3 scripts/prepare_sv_skato_inputs.py \
   --output sv_skato.inputs.json
 ```
 
-Add `--covariates gs://BUCKET/covariates.tsv --covariate-columns age,PC1,PC2` if needed. Use `--docker-image` to override the default image. Set scan disk and memory to fit the largest chromosome fileset and phenotype BED.
+Use `--docker-image` to select a specific image tag or digest. Add `--covariates gs://BUCKET/covariates.tsv --covariate-columns age,PC1,PC2` if needed. Set scan disk and memory to fit the largest chromosome fileset and phenotype BED.
 
 ## Model and outputs
 
@@ -62,16 +63,24 @@ To select SVs by CDS overlap, supply `cds_gtf` in Terra or pass `--cds-gtf gs://
 
 Each scan matches PSAM IIDs to finite trait scores, then applies the covariate filters. It tests the selected masks with the same quantitative null model per gene. The LoF term enters the model when the flag varies among retained participants. Defaults are alternate-allele frequency ≤1% and missing hard calls ≤5%.
 
-Set `sv_masks` in Workbench or pass `--sv-masks` to the input generator. The default is `DEL,DUP,DEL+DUP`. Separate masks with commas and join types within a mask with `+`. For example, `DEL,DUP,DEL+DUP,INS` adds an insertion-only mask, and `DEL,DUP,INS,DEL+DUP+INS` includes a pooled mask for all three types. The workflow uses the PVAR `POS` as a one-base anchor for each insertion. The PVAR must identify it as an insertion through symbolic `ALT` or `INFO/SVTYPE`. ACAT combines the available p-values from the selected masks, and follow-up uses the same masks.
+Set `sv_masks` in Workbench or pass `--sv-masks` to the input generator. The default is `DEL,DUP,DEL+DUP`. Separate masks with commas and join types within a mask with `+`. For example, `DEL,DUP,DEL+DUP,INS` adds an insertion-only mask, and `DEL,DUP,INS,DEL+DUP+INS` includes a pooled mask for all three types. ACAT combines the available p-values from the selected masks, and follow-up uses the same masks.
+
+The workflow takes the type from `INFO/SVTYPE` when present. If that tag is missing, it checks symbolic `ALT`, then IDs in `chr<chromosome>-<position>-<type>-<length>` format. For example, `chr13-113812823-INS-22` gives type `INS`.
+
+If these fields give no type, the workflow compares `REF` and `ALT`. It identifies a simple insertion or deletion when the longer allele retains the shorter allele at one end. This rule applies at any variant length.
+
+For a symbolic deletion or duplication, `SVLEN` must give the length of the affected reference segment. The scan uses bases `POS + 1` through `POS + abs(SVLEN)`, inclusive. If it cannot use `SVLEN`, it uses `END` as the last base. Sequence-resolved deletions use the span from `REF` and `ALT`. Insertions use `POS` as a one-base anchor.
 
 - `mask_results.tsv` gives raw SKAT-O p-values, sample and SV counts, and mask status. An empty mask has no p-value.
-- `gene_results.tsv` gives the equal-weight Cauchy p-value per gene and one FDR correction across all chromosomes. Storey q-values are the default. Set `fdr_method` to `BH` to use Benjamini–Hochberg. If the Storey estimate fails, the task logs the reason and returns missing q-values.
-- `significant_genes.tsv` contains genes with `q_value < 0.05`.
-- `single_variant_results.tsv` contains one row per gene and SV tested in the follow-up. It gives the SV ID and type, the masks that tested it, the dosage effect and 95% confidence interval, the nominal regression p-value, and the parent gene p-value and q-value.
+- `gene_results.tsv` gives the equal-weight Cauchy p-value per gene and `by_padj`, the Benjamini–Yekutieli adjusted p-value across all chromosomes. The `q_value` column reports Storey q-values by default. Set `fdr_method` to `BH` to report Benjamini–Hochberg adjusted p-values in that column. If the Storey estimate fails, the task logs the reason and returns missing q-values.
+- `significant_genes.tsv` contains genes with `by_padj <= 0.05`. These genes enter single-variant follow-up.
+- `single_variant_results.tsv` contains one row per gene and SV tested in the follow-up. It gives the SV ID and type, the masks that tested it, the dosage effect and 95% confidence interval, and the parent gene p-value and q-value. `p_value` gives the nominal regression p-value. `tree_padj` gives the TreeBH adjusted p-value after the BY screen at 5%. `tree_significant` is `TRUE` if `tree_padj <= 0.05`. The `sv_length_bp` column gives the length recorded in `INFO/SVLEN` as a positive value. It contains `NA` when the PVAR has no valid length for that record.
 
-A gene with one valid mask and no failed masks keeps its mask p-value. A gene with a failed mask has status `incomplete`. It stays in the FDR family at p=1 and has no reported gene p-value or q-value. A gene with no eligible SV test has status `no_test`.
+A gene with one valid mask and no failed masks keeps its mask p-value. A gene with a failed mask has status `incomplete`. It stays in the FDR family at p=1 with missing values in the reported p-value and adjusted columns. A gene with no eligible SV test has status `no_test` and is outside the FDR family.
 
-Follow-up runs by default after the gene-level FDR step. Cromwell starts one follow-up task per chromosome with significant genes. The task refits the masks for those genes to recover which SVs SKAT-O used. It fits each gene and SV pair once with the same samples, genotype handling, and covariates, including LoF status when it varies. The variant p-values are nominal because the same data selected the genes. If no genes pass FDR, the combined follow-up table contains only its header. Set `follow_up = false` in Workbench or pass `--no-follow-up` to the input generator to skip this step.
+Follow-up runs by default after the gene-level FDR step. Cromwell starts one follow-up task per chromosome with significant genes. The task refits the masks for those genes to recover which SVs SKAT-O used. It fits each gene and SV pair once with the same samples, genotype handling, and covariates, including LoF status when it varies. If no genes pass FDR, the combined follow-up table contains only its header. Set `follow_up = false` in Workbench or pass `--no-follow-up` to the input generator to skip this step.
+
+The gather task applies [TreeBH for arbitrary dependence](https://arxiv.org/pdf/1705.07529#page=20). It applies BH within each selected gene and multiplies the adjusted p-values by `G / R` and the harmonic number at `G * m`. `G` is the size of the BY family, `R` is the number of genes that passed BY, and `m` is the number of SVs in that gene's follow-up. The task counts failed regressions in `m` at p=1 and reports their adjusted p-values as `NA`. With valid input p-values, the variant-level target is the expected average of the false discovery proportions across BY-selected genes.
 
 ## Verification
 
@@ -82,6 +91,6 @@ Rscript tests/test_sv_pgen_workflow.R
 Rscript tests/smoke_sv_pgen_workflow.R
 ```
 
-The [SV SKAT-O image workflow](https://github.com/AoU-Multiomics-Analysis/RareSV/actions/workflows/sv-skato-smoke.yml) builds the pinned micromamba image and runs the WDL and synthetic PLINK checks. Automatic builds run when a script copied into the image changes. Successful builds on `main` publish `ghcr.io/aou-multiomics-analysis/raresv:<commit-sha>`. Pull requests run the checks.
+The [SV SKAT-O image workflow](https://github.com/AoU-Multiomics-Analysis/RareSV/actions/workflows/sv-skato-smoke.yml) builds the pinned micromamba image and runs the WDL and synthetic PLINK checks. Automatic builds run when a script copied into the image changes. Successful builds on `main` publish `ghcr.io/aou-multiomics-analysis/raresv:<commit-sha>`. Pull requests run the checks. For a Workbench release, copy the tested image for the release commit to `epadhi/raresv:main` on Docker Hub.
 
 Run the image workflow manually on a branch to test a Dockerfile change. Manual runs on `main` also publish the tested image to GitHub Container Registry. The run summary gives its tag.

@@ -58,7 +58,7 @@ def check_commands(document, directory, files):
     runtime = dict(docker_image="test/image:1", task_memory="2 GB", disk_gb=10)
     mask_spec = "INS,DEL+DUP+INS"
     uris = {name: f"gs://test/{name}" for name in
-            ("gtf", "lof", "cov", "chr1", "chr2", "parsed_manifest", "significant_genes")}
+            ("gtf", "lof", "cov", "chr1", "chr2", "parsed_manifest", "significant_genes", "gene_results")}
     uris.update({key: uri for key, uri in files.items() if key != "chromosome"})
     paths = {}
     for name, uri in uris.items():
@@ -118,10 +118,15 @@ def check_commands(document, directory, files):
     contents = (directory / mask_list).read_text(encoding="utf-8")
     assert contents.splitlines() == [str(paths[uri]) for uri in results]
     assert not (directory / "unexpected-command").exists()
+    gene_results = uris["gene_results"]
+    paths[gene_results] = directory / "gene's results $(touch unexpected-command).tsv"
+    paths[gene_results].touch()
     for files in (results, []):
-        args = render_and_capture(tasks["gather_follow_up"], dict(runtime, files=files),
+        args = render_and_capture(tasks["gather_follow_up"], dict(runtime, files=files, gene_results=gene_results),
                                   paths, directory, CloudCommandStdLib)
         assert args[:2] == ["/opt/sv-skato/sv_pgen_workflow.R", "gather-follow-up"]
+        assert args[args.index("--gene-results") + 1] == str(paths[gene_results])
+        assert not (directory / "unexpected-command").exists()
         follow_up_list = args[args.index("--follow-up-list") + 1]
         assert "://" not in follow_up_list
         assert (directory / follow_up_list).read_text(encoding="utf-8").splitlines() == [
@@ -168,6 +173,9 @@ def check_manifest(document, directory):
                                   namespace="sv_skato")
     assert isinstance(values["chromosome_manifest"], WDL.Value.File)
     assert values["chromosome_manifest"].value == uri
+    image_input = next(item for item in document.workflow.inputs if item.name == "docker_image")
+    default_image = image_input.expr.eval(values, LocalCommandStdLib("1.0", write_dir=str(directory)))
+    assert default_image.value == "epadhi/raresv:main"
     subprocess.run(command + ["--cds-gtf", "gs://test/cds.gtf", "--window-padding-bp", "0",
                               "--docker-image", "test/image:2", "--missing-pgen-as-reference",
                               "--no-follow-up", "--sv-masks", "INS,DEL+DUP+INS"], check=True)

@@ -281,10 +281,11 @@ extract_sv_by_id <- function(vcf_file, variant_id, region = NULL, tabix_path = "
   list(coordinates = coordinates, record = record)
 }
 
-.sv_type_from_vcf <- function(raw_sv) {
+.sv_type_from_vcf <- function(raw_sv, prefer_info_type = FALSE, min_sequence_length_bp = 50L) {
   if (!"ALT" %in% names(raw_sv)) stop("SV records must contain an ALT column.")
   alt <- as.character(raw_sv$ALT)
-  sv_type <- str_match(alt, "^<([A-Z][A-Z0-9_]*)(?::[^<>,[:space:]]+)?>$")[, 2L]
+  symbolic_type <- str_match(alt, "^<([A-Z][A-Z0-9_]*)(?::[^<>,[:space:]]+)?>$")[, 2L]
+  sv_type <- symbolic_type
   source <- rep(NA_character_, length(sv_type))
   source[!is.na(sv_type)] <- "symbolic ALT"
 
@@ -292,28 +293,45 @@ extract_sv_by_id <- function(vcf_file, variant_id, region = NULL, tabix_path = "
     annotated_type <- str_match(
       raw_sv$INFO, "(?:^|;)SVTYPE=([A-Z][A-Z0-9_]*)(?::[^;,[:space:]]+)?(?:;|$)"
     )[, 2L]
-    annotated <- which(is.na(sv_type) & !is.na(annotated_type))
+    annotated <- which(!is.na(annotated_type) & (prefer_info_type | is.na(sv_type)))
     sv_type[annotated] <- annotated_type[annotated]
     source[annotated] <- "INFO/SVTYPE"
   }
 
-  # Infer a simple deletion only when the retained sequence matches REF.
+  if ("ID" %in% names(raw_sv)) {
+    id_type <- str_match(
+      raw_sv$ID, "^chr[[:alnum:]_.]+-[1-9][0-9]*-(DEL|DUP|INS|INV)-[1-9][0-9]*$"
+    )[, 2L]
+    named <- which(is.na(sv_type) & !is.na(id_type))
+    sv_type[named] <- id_type[named]
+    source[named] <- "variant ID"
+  }
+
+  # Infer a simple SV only when the longer allele retains the shorter sequence.
   if ("REF" %in% names(raw_sv)) {
     ref <- as.character(raw_sv$REF)
-    candidates <- which(is.na(sv_type) & (nchar(ref) - nchar(alt) >= 50L))
-    ref_sequence <- toupper(ref[candidates])
-    alt_sequence <- toupper(alt[candidates])
-    is_deletion <- str_detect(ref_sequence, "^[ACGTN]+$") &
-      str_detect(alt_sequence, "^[ACGTN]+$") &
-      (startsWith(ref_sequence, alt_sequence) | endsWith(ref_sequence, alt_sequence))
-    deletion_rows <- candidates[which(is_deletion)]
-    sv_type[deletion_rows] <- "DEL"
-    source[deletion_rows] <- "REF/ALT sequences"
+    length_change <- nchar(alt) - nchar(ref)
+    candidates <- which(is.na(sv_type) & length_change != 0L)
+    if (!is.null(min_sequence_length_bp)) {
+      length_bp <- abs(length_change[candidates])
+      if ("INFO" %in% names(raw_sv)) {
+        length_bp <- coalesce(.sv_info_svlen(raw_sv$INFO[candidates]), length_bp)
+      }
+      candidates <- candidates[length_bp >= min_sequence_length_bp]
+    }
+    insertion <- length_change[candidates] > 0L
+    shorter <- toupper(if_else(insertion, ref[candidates], alt[candidates]))
+    longer <- toupper(if_else(insertion, alt[candidates], ref[candidates]))
+    matches <- str_detect(shorter, "^[ACGTN]+$") & str_detect(longer, "^[ACGTN]+$") &
+      (startsWith(longer, shorter) | endsWith(longer, shorter))
+    rows <- candidates[which(matches)]
+    sv_type[rows] <- if_else(length_change[rows] > 0L, "INS", "DEL")
+    source[rows] <- "REF/ALT sequences"
   }
-  tibble(sv_type = sv_type, sv_type_source = source)
+  tibble(sv_type = sv_type, sv_type_source = source, symbolic_alt = !is.na(symbolic_type))
 }
 
-# Prefer symbolic ALT, then INFO/SVTYPE, then evidence of a simple deletion.
+# Check symbolic ALT, INFO/SVTYPE, the variant ID, and REF/ALT sequences in that order.
 mask_sv_types <- function(raw_sv, sv_types = NULL) {
   if (is.null(sv_types)) return(raw_sv)
   if (!is.character(sv_types) || !length(sv_types) || anyNA(sv_types) ||
@@ -661,18 +679,28 @@ read_cds_gtf <- function(gtf_file) {
   as.numeric(str_match(info, "(?:^|;)END=([0-9]+)(?:;|$)")[, 2L])
 }
 
-.sv_cds_spans <- function(raw) {
-  record_type <- .sv_type_from_vcf(raw)
+.sv_info_svlen <- function(info) {
+  length_bp <- abs(as.numeric(str_match(info, "(?:^|;)SVLEN=([+-]?[0-9]+)(?:;|$)")[, 2L]))
+  replace(length_bp, !is.finite(length_bp) | length_bp == 0 | length_bp > .Machine$integer.max, NA_real_)
+}
+
+.sv_cds_spans <- function(raw, record_type = .sv_type_from_vcf(raw), prefer_svlen = FALSE) {
   supported <- record_type$sv_type %in% c("DEL", "DUP", "INV")
-  symbolic <- record_type$sv_type_source %in% "symbolic ALT"
+  symbolic <- record_type$symbolic_alt
   pos <- as.integer(raw$POS)
-  info_end <- .sv_info_end(raw$INFO)
+  span_end <- .sv_info_end(raw$INFO)
+  if (prefer_svlen) {
+    length_rows <- which(symbolic & record_type$sv_type %in% c("DEL", "DUP"))
+    length_end <- pos[length_rows] + .sv_info_svlen(raw$INFO[length_rows])
+    usable <- which(length_end <= .Machine$integer.max)
+    span_end[length_rows[usable]] <- length_end[usable]
+  }
   start <- end <- rep(NA_integer_, nrow(raw))
 
-  # Symbolic POS is the padding base and END is inclusive.
-  with_end <- which(supported & symbolic & info_end > pos & info_end <= .Machine$integer.max)
+  # Symbolic POS is the padding base. The span end is inclusive.
+  with_end <- which(supported & symbolic & span_end > pos & span_end <= .Machine$integer.max)
   start[with_end] <- pos[with_end] + 1L
-  end[with_end] <- as.integer(info_end[with_end])
+  end[with_end] <- as.integer(span_end[with_end])
 
   # For simple literal deletions, remove the shared prefix or suffix.
   ref <- toupper(raw$REF)

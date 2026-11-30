@@ -38,19 +38,25 @@ run_smoke <- function() {
       pgenlibr::AppendBiallelic(writer, calls)
     }
     pgenlibr::ClosePgenWriter(writer)
+    insertion_alleles <- if (chr == 1L) str_c("T\tT", strrep("ACG", 19L)) else "N\t<INS:ME:ALU>"
+    sv_types <- c("DEL", "DEL", "DUP", "DUP", "DEL")
     writeLines(c("##fileformat=VCFv4.2",
                  '##INFO=<ID=END,Number=1,Type=Integer,Description="End position">',
+                 '##INFO=<ID=SVLEN,Number=A,Type=Integer,Description="SV length">',
+                 '##INFO=<ID=SVTYPE,Number=1,Type=String,Description="SV type">',
                  "#CHROM\tPOS\tID\tREF\tALT\tINFO",
-                 sprintf("%d\t%d\tsv%d\tN\t<%s>\tEND=%d", chr, c(98:101, 147), 1:5,
-                         c("DEL", "DEL", "DUP", "DUP", "DEL"), c(115:118, 160)),
-                 sprintf("%d\t101\tsv6\tN\t<INS:ME:ALU>\t.", chr)), pvar)
+                 sprintf("%d\t%d\tsv%d\tN\t<%s>\tSVTYPE=%s;%sSVLEN=%d%s", chr, c(98:101, 147), 1:5,
+                         sv_types, sv_types, c("END=115;", "END=116;", "", "END=118;", "END=160;"),
+                         c(-17L, -17L, 17L, 17L, -13L),
+                         c(rep("", 4), ";EXAMPLE=1,2")),
+                 sprintf("%d\t101\tsv6\t%s\tSVLEN=57", chr, insertion_alleles)), pvar)
     write_tsv(tibble(`#IID` = sample_ids), psam)
     scan <- function(...) {
       .sv_pgen_scan(pgen_path = pgen, pvar_path = pvar, psam_path = psam,
                     phenotype_bed_path = phenotype_bed, lof_path = lof,
                     chromosome = as.character(chr), max_alt_af = 0.1, ...)
     }
-    list(exact = scan(window_padding_bp = 0L), padded = scan(window_padding_bp = 1L),
+    results <- list(exact = scan(window_padding_bp = 0L), padded = scan(window_padding_bp = 1L),
          default = scan(), reference = scan(missing_pgen_as_reference = TRUE),
          cds = scan(gtf_path = gtf),
          custom = scan(window_padding_bp = 0L, masks = custom_masks),
@@ -64,6 +70,53 @@ run_smoke <- function() {
            significant_genes = tibble(gene_id = gene_ids[[1L]], chromosome = "chr1",
                                       p_value = 0.01, q_value = 0.02)
          ))
+    if (chr == 1L) {
+      masks <- .sv_pgen_parse_masks("DEL,DUP,INS,DEL+DUP+INS")
+      significant <- tibble(gene_id = gene_ids[[1L]], chromosome = "chr1",
+                            p_value = 0.01, q_value = 0.02)
+      scan_all <- function(...) scan(missing_pgen_as_reference = TRUE, masks = masks, ...)
+      baseline_masks <- scan_all()
+      baseline_follow <- scan_all(significant_genes = significant)
+
+      input_lines <- readLines(pvar)
+      record_lines <- which(!str_starts(input_lines, "#"))
+      rows <- str_split_fixed(input_lines[record_lines], "\t", 6L)
+      rows[, 3L] <- c(".", "shared", "pvar:1:1", "sv4", "", "shared")
+      input_lines[record_lines] <- apply(rows, 1L, paste, collapse = "\t")
+      writeLines(input_lines, pvar)
+
+      fallback_masks <- scan_all()
+      fallback_follow <- scan_all(significant_genes = significant)
+      ins_follow <- scan(significant_genes = significant, masks = .sv_pgen_parse_masks("INS"))
+      expected_ids <- c("pvar:1:1:1", "pvar:1:2", "pvar:1:1", "sv4", "pvar:1:5", "pvar:1:6")
+      follow_values <- function(rows) {
+        rows %>% select(-variant_id) %>% mutate(across(c(alt_af, missing_rate), unname))
+      }
+      stopifnot(
+        nrow(baseline_follow) == 6L, all(baseline_follow$status == "ok"),
+        identical(baseline_follow$sv_length_bp[match(paste0("sv", 1:6), baseline_follow$variant_id)],
+                  c(17, 17, 17, 17, 13, 57)),
+        isTRUE(all.equal(fallback_masks, baseline_masks)),
+        isTRUE(all.equal(follow_values(fallback_follow), follow_values(baseline_follow))),
+        identical(fallback_follow$variant_id, expected_ids[match(baseline_follow$variant_id, paste0("sv", 1:6))]),
+        identical(ins_follow$variant_id, "pvar:1:6"),
+        identical(readLines(pvar), input_lines)
+      )
+
+      short_alt <- str_c("T", strrep("A", 22L))
+      for (variant_id in c("chr1-101-INS-99", "short-insertion")) {
+        input_lines[record_lines[6L]] <- paste(1L, 101L, variant_id, "T", short_alt, "SVLEN=22", sep = "\t")
+        writeLines(input_lines, pvar)
+        short_follow <- scan(significant_genes = significant, masks = .sv_pgen_parse_masks("INS"))
+        stopifnot(
+          identical(short_follow$variant_id, variant_id),
+          identical(short_follow$sv_length_bp, 22),
+          identical(short_follow$tested_masks, "INS"),
+          identical(short_follow$status, "ok")
+        )
+      }
+    }
+    results
   })
   bed_masks <- map(scans, "exact") %>% list_rbind()
   bed_genes <- .sv_pgen_gene_results(bed_masks, "BH")

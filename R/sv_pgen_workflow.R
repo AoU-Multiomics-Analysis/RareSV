@@ -21,6 +21,17 @@
   recode(x, "23" = "X", "24" = "Y", "26" = "MT", "M" = "MT")
 }
 
+.sv_pgen_variant_ids <- function(ids, chromosome) {
+  missing <- is.na(ids) | str_trim(ids) %in% c("", ".")
+  rows <- which(missing | duplicated(ids) | duplicated(ids, fromLast = TRUE))
+  if (!length(rows)) return(ids)
+
+  # Reserve all source IDs so generated IDs cannot collide with them.
+  generated <- str_c("pvar:", chromosome, ":", rows)
+  ids[rows] <- tail(make.unique(c(unique(ids[!missing]), generated), sep = ":"), length(rows))
+  ids
+}
+
 .sv_local_input <- function(path, label) {
   if (length(path) != 1L || is.na(path) || !nzchar(path)) {
     stop("Supply a path for ", label, ".")
@@ -35,7 +46,8 @@
 }
 
 .sv_pgen_interval_links <- function(pvar, intervals, masks = .sv_pgen_masks) {
-  spans <- .sv_cds_spans(pvar) %>%
+  record_type <- .sv_type_from_vcf(pvar, prefer_info_type = TRUE, min_sequence_length_bp = NULL)
+  spans <- .sv_cds_spans(pvar, record_type, prefer_svlen = TRUE) %>%
     mutate(pgen_index = row_number(), chrom = .sv_pgen_chr(CHROM)) %>%
     filter(sv_type %in% unlist(masks, use.names = FALSE), !is.na(ALT), !str_detect(ALT, ","))
   # Use the reference anchor for INS. Inserted sequence has no reference span.
@@ -46,9 +58,9 @@
   unresolved <- sum(spans$span_status == "unresolved_span")
   if (unresolved) {
     if (!any(spans$span_status == "ok")) {
-      stop("No DEL/DUP spans could be resolved from the PVAR. Preserve INFO/END for symbolic SVs.")
+      stop("No DEL/DUP spans could be resolved from the PVAR. Supply INFO/SVLEN or INFO/END for symbolic SVs.")
     }
-    warning("Excluded ", unresolved, " DEL/DUP records with unresolved spans. Check PVAR INFO/END.",
+    warning("Excluded ", unresolved, " DEL/DUP records with unresolved spans. Check PVAR INFO/SVLEN and INFO/END.",
             call. = FALSE)
   }
   spans <- filter(spans, span_status == "ok")
@@ -80,13 +92,13 @@
     .sv_target_output() %>%
     dplyr::select(-region) %>%
     mutate(REF = NA_character_, INFO_END = NA_real_, n_lof_carriers = NA_integer_,
-           lof_covariate_used = NA)
+           lof_covariate_used = NA, sv_length_bp = NA_real_)
 }
 
 .sv_pgen_empty_followup <- function() {
   .sv_pgen_followup_rows() %>%
     mutate(gene_id = NA_character_, gene_symbol = NA_character_, chromosome = NA_character_, .before = 1L) %>%
-    mutate(gene_p_value = NA_real_, gene_q_value = NA_real_)
+    mutate(gene_p_value = NA_real_, gene_q_value = NA_real_, .before = sv_length_bp)
 }
 
 .sv_pgen_test_gene <- function(pheno, Z, sv_types, lof_status, lof_missing_as_noncarrier,
@@ -159,6 +171,7 @@
                                            collapse = ",")),
       CHROM = records$CHROM, POS = as.integer(records$POS), REF = records$REF, ALT = records$ALT,
       INFO_END = .sv_info_end(records$INFO),
+      sv_length_bp = .sv_info_svlen(records$INFO),
       n_lof_carriers = model$lof_qc$n_lof_carriers, lof_covariate_used = model$lof_qc$lof_covariate_used
     )
   .sv_fit_followup(out, Z[, ids, drop = FALSE], model)
@@ -194,19 +207,61 @@
     ) %>%
     mutate(status = case_when(n_masks_failed > 0L ~ "incomplete",
                               n_masks_tested == 0L ~ "no_test", TRUE ~ "ok"),
-           q_value = NA_real_)
+           q_value = NA_real_, by_padj = NA_real_)
   if (any(genes$n_masks != length(masks)) || anyDuplicated(genes$gene_id)) {
     stop("Expected one row per configured mask for each gene.")
   }
   family <- which(genes$status != "no_test")
   if (any(genes$status == "ok")) {
-    # Keep incomplete tests in the family at p=1. Report their q-values as missing.
+    # Keep incomplete tests in the family at p=1. Report missing adjusted values for them.
     p <- coalesce(genes$p_value[family], 1)
+    complete <- genes$status[family] == "ok"
+    genes$by_padj[family] <- if_else(complete, stats::p.adjust(p, method = "BY"), NA_real_)
     adjusted <- if (fdr_method == "storey") .sv_storey_qvalues(p) else stats::p.adjust(p, method = "BH")
-    genes$q_value[family] <- if_else(genes$status[family] == "ok", adjusted, NA_real_)
+    genes$q_value[family] <- if_else(complete, adjusted, NA_real_)
   }
-  genes %>% mutate(fdr_method = .env$fdr_method, significant = coalesce(q_value < 0.05, FALSE)) %>%
+  genes %>% mutate(fdr_method = .env$fdr_method, significant = coalesce(by_padj <= 0.05, FALSE)) %>%
+    relocate(by_padj, .after = last_col()) %>%
     arrange(is.na(p_value), p_value, gene_id)
+}
+
+.sv_pgen_tree_fdr <- function(results, genes) {
+  if (!all(c("gene_id", "status", "by_padj") %in% names(genes)) ||
+      anyNA(genes$gene_id) || anyDuplicated(genes$gene_id) ||
+      any(!genes$status %in% c("ok", "incomplete", "no_test"))) {
+    stop("Gene results must contain BY adjusted p-values and one row per gene.")
+  }
+  n_genes <- sum(genes$status != "no_test")
+  selected <- filter(genes, status == "ok", by_padj <= 0.05)$gene_id
+  n_selected <- length(selected)
+  if (!setequal(results$gene_id, selected)) {
+    stop("Follow-up results must cover exactly the genes selected by BY.")
+  }
+
+  tested <- results %>% filter(!is.na(variant_id)) %>%
+    select(gene_id, variant_id, status, p_value)
+  keys <- c("gene_id", "variant_id")
+  if (anyDuplicated(tested[keys])) stop("Follow-up results contain duplicate gene–SV pairs.")
+  message("TreeBH: BY selected ", n_selected, " of ", n_genes, " genes.")
+  if (!nrow(tested)) {
+    return(mutate(results, tree_padj = NA_real_, tree_significant = FALSE))
+  }
+
+  adjusted <- tested %>%
+    group_by(gene_id) %>%
+    mutate(
+      # Count failed regressions in the BH family at p=1, but report missing adjusted p-values.
+      valid = status %in% "ok" & is.finite(p_value) & between(p_value, 0, 1),
+      bh = stats::p.adjust(if_else(valid, p_value, NA_real_), method = "BH", n = n()),
+      # TreeBH for arbitrary dependence uses the harmonic number at genes × variants.
+      harmonic = digamma(as.double(n_genes) * n() + 1) - digamma(1),
+      tree_padj = pmin(1, bh * (n_genes / n_selected) * harmonic)
+    ) %>%
+    ungroup() %>%
+    select(all_of(keys), tree_padj)
+  results %>%
+    left_join(adjusted, by = keys) %>%
+    mutate(tree_significant = coalesce(tree_padj <= 0.05, FALSE))
 }
 
 .sv_pgen_read_tsv <- function(path, ..., colClasses = "character", sep = "\t") {
@@ -258,7 +313,7 @@
     stop("Window padding must be an integer from 0 to 2147483647 bp.")
   }
   chr <- .sv_pgen_chr(chromosome)
-  pvar <- .sv_pgen_read_tsv(pvar_path, skip = "#CHROM")
+  pvar <- .sv_pgen_read_tsv(pvar_path, skip = "#CHROM", na.strings = NULL)
   if (!all(c("#CHROM", "POS", "ID", "REF", "ALT") %in% names(pvar))) {
     stop("PVAR must have #CHROM, POS, ID, REF, and ALT columns.")
   }
@@ -312,9 +367,12 @@
     symbols <- coalesce(symbols, cds_symbols$gene_symbol[match(trait_keys, cds_symbols$gene_id)])
   }
   links <- .sv_pgen_interval_links(pvar, intervals, masks)
-  if (anyNA(pvar$ID[links$pgen_index]) || any(pvar$ID[links$pgen_index] %in% c("", ".")) ||
-      anyDuplicated(pvar$ID[unique(links$pgen_index)])) {
-    stop("Overlapping SVs must have unique, nonblank PVAR IDs.")
+  source_ids <- pvar$ID
+  pvar$ID <- .sv_pgen_variant_ids(source_ids, chr)
+  n_replaced <- sum(is.na(source_ids) | source_ids != pvar$ID)
+  if (n_replaced) {
+    message("Chromosome ", chr, ": using row-based IDs for ", n_replaced,
+            " PVAR records with missing or duplicate IDs.")
   }
   links_by_gene <- split(seq_len(nrow(links)), links$gene_id)
   lof <- .sv_prepare_lof_table(
@@ -326,8 +384,16 @@
   covariates <- if (!is.null(covariate_path)) {
     .sv_pgen_read_tsv(covariate_path, colClasses = list(character = "sample_id"))
   }
+  if (anyNA(source_ids) || any(source_ids == "")) {
+    # The PVAR reader treats a blank ID as whitespace and can shift the allele fields.
+    pvar_path <- tempfile(fileext = ".pvar")
+    on.exit(unlink(pvar_path), add = TRUE)
+    pvar %>%
+      select(`#CHROM` = CHROM, POS, ID, REF, ALT) %>%
+      data.table::fwrite(file = pvar_path, sep = "\t", quote = FALSE)
+  }
   pvar_handle <- pgenlibr::NewPvar(pvar_path)
-  on.exit(pgenlibr::ClosePvar(pvar_handle), add = TRUE)
+  on.exit(pgenlibr::ClosePvar(pvar_handle), add = TRUE, after = FALSE)
   pgen <- pgenlibr::NewPgen(pgen_path, pvar = pvar_handle, sample_subset = sample_index)
   on.exit(pgenlibr::ClosePgen(pgen), add = TRUE, after = FALSE)
   if (pgenlibr::GetRawSampleCt(pgen) != nrow(psam) || pgenlibr::GetVariantCt(pgen) != nrow(pvar)) {
@@ -365,7 +431,7 @@
     if (!is.null(significant_genes)) {
       hit <- match(id, significant_genes$gene_id)
       result <- mutate(result, gene_p_value = significant_genes$p_value[[hit]],
-                       gene_q_value = significant_genes$q_value[[hit]])
+                       gene_q_value = significant_genes$q_value[[hit]], .before = sv_length_bp)
     }
     result %>% mutate(gene_id = .env$id, gene_symbol = .env$symbols[[index]],
                       chromosome = .env$chr, .before = 1L)
@@ -437,7 +503,7 @@
     readr::write_tsv(raw, "mask_results.tsv")
     readr::write_tsv(genes, "gene_results.tsv")
     readr::write_tsv(significant, "significant_genes.tsv")
-    message("Gathered ", nrow(genes), " genes and found ", nrow(significant), " discoveries at 5% FDR.")
+    message("Gathered ", nrow(genes), " genes. BY selected ", nrow(significant), " genes at 5% FDR.")
     if (!is.null(opt$manifest)) {
       manifest <- readr::read_tsv(.sv_local_input(opt$manifest, "parsed chromosome manifest"),
                                   col_names = FALSE, col_types = "ccccc", quote = "")
@@ -447,18 +513,28 @@
       message("Selected ", nrow(follow_up), " chromosomes for follow-up.")
     }
   } else {
-    options <- list(option("--follow-up-list"))
+    options <- list(option("--follow-up-list"), option("--gene-results"))
     opt <- optparse::parse_args(optparse::OptionParser(option_list = options), args = args[-1L],
                                convert_hyphens_to_underscores = TRUE)
+    gene_path <- if (!is.null(opt$gene_results)) .sv_local_input(opt$gene_results, "gene results")
     paths <- readLines(.sv_local_input(opt$follow_up_list, "follow-up file list"), warn = FALSE)
     paths <- map_chr(paths, .sv_local_input, label = "single-variant results")
     shards <- map(paths, ~ readr::read_tsv(.x, col_types = readr::cols(
       .default = readr::col_guess(), gene_id = readr::col_character(),
       gene_symbol = readr::col_character(), chromosome = readr::col_character(),
       variant_id = readr::col_character(), CHROM = readr::col_character(),
-      REF = readr::col_character(), ALT = readr::col_character()
+      REF = readr::col_character(), ALT = readr::col_character(), p_value = readr::col_double()
     )))
     results <- bind_rows(.sv_pgen_empty_followup(), shards)
+    if (!is.null(gene_path)) {
+      genes <- readr::read_tsv(gene_path, col_types = readr::cols(
+        .default = readr::col_skip(), gene_id = readr::col_character(),
+        status = readr::col_character(), by_padj = readr::col_double()
+      ))
+      results <- .sv_pgen_tree_fdr(results, genes)
+      hits <- filter(results, tree_significant)
+      message("TreeBH at 5%: ", nrow(hits), " gene–SV hits across ", n_distinct(hits$gene_id), " genes.")
+    }
     readr::write_tsv(results, "single_variant_results.tsv")
     message("Gathered ", nrow(results), " single-variant follow-up rows.")
   }

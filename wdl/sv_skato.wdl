@@ -15,7 +15,7 @@ workflow sv_skato {
     Float max_missing = 0.05
     String fdr_method = "storey"
     Boolean follow_up = true
-    String docker_image = "docker.io/epadhi/raresv:workbench-sv-masks-b0cc7fc"
+    String docker_image = "epadhi/raresv:main"
     String scan_memory = "12 GB"
     Int scan_disk_gb = 100
     String gather_memory = "4 GB"
@@ -99,6 +99,7 @@ workflow sv_skato {
     call gather_follow_up {
       input:
         files = follow_up_chromosome.results,
+        gene_results = gather_results.gene_results,
         docker_image = docker_image,
         task_memory = gather_memory,
         disk_gb = gather_disk_gb
@@ -316,6 +317,7 @@ RARESV_MASK_PATHS
 task gather_follow_up {
   input {
     Array[File] files
+    File gene_results
     String docker_image
     String task_memory
     Int disk_gb
@@ -335,9 +337,10 @@ task gather_follow_up {
           exit 1
         fi
       fi
-      printf "Combining single-variant follow-up results\n" >&2
-      Rscript /opt/sv-skato/sv_pgen_workflow.R gather-follow-up --follow-up-list "$file_list"
-    ' gather-follow-up '~{length(files)}' <<'RARESV_FOLLOWUP_PATHS'
+      printf "Combining single-variant follow-up results and applying TreeBH\n" >&2
+      Rscript /opt/sv-skato/sv_pgen_workflow.R gather-follow-up --follow-up-list "$file_list" --gene-results "$2"
+      printf "Finished writing TreeBH follow-up results\n" >&2
+    ' gather-follow-up '~{length(files)}' '~{sub(gene_results, "'", "'\"'\"'")}' <<'RARESV_FOLLOWUP_PATHS'
 ~{sep="\n" files}
 RARESV_FOLLOWUP_PATHS
   >>>
