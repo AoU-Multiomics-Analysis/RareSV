@@ -1,6 +1,13 @@
 source("R/sv_set_tests.R")
 source("R/sv_pgen_workflow.R")
 
+ids <- c(".", "shared", "pvar:1:1", "shared", "", NA_character_, "  ", "unchanged")
+stopifnot(identical(
+  .sv_pgen_variant_ids(ids, "1"),
+  c("pvar:1:1:1", "pvar:1:2", "pvar:1:1", "pvar:1:4", "pvar:1:5", "pvar:1:6",
+    "pvar:1:7", "unchanged")
+))
+
 pvar <- tibble(
   CHROM = c("1", "1", "1"), POS = c(99L, 105L, 110L),
   ID = c("del", "dup", "padding_only"), REF = "N",
@@ -19,6 +26,38 @@ stopifnot(
   identical(names(ins_masks), c("INS", "DEL+INS")),
   identical(.sv_pgen_interval_links(insertion, insertion_windows, ins_masks)$gene_id, "anchor"),
   nrow(.sv_pgen_interval_links(insertion, insertion_windows)) == 0L
+)
+literal_insertions <- insertion[rep(1L, 5L), ] %>% mutate(
+  ID = c("prefix", "suffix", "short", "replacement", "annotated_dup"),
+  REF = "T",
+  ALT = c(str_c("T", strrep("A", 50L)), str_c(strrep("A", 50L), "T"),
+          str_c("T", strrep("A", 49L)), strrep("A", 51L), str_c("T", strrep("A", 50L))),
+  INFO = c(rep(".", 4L), "SVTYPE=DUP")
+)
+literal_hits <- .sv_pgen_interval_links(literal_insertions, insertion_windows, ins_masks)
+stopifnot(identical(literal_hits$pgen_index, c(1L, 2L)), all(literal_hits$gene_id == "anchor"))
+
+reported_lengths <- tibble(
+  REF = c(rep("T", 4L), str_c("T", strrep("A", 22L)), "T"),
+  ALT = c(str_c("T", strrep("A", 60L)), str_c("T", strrep("A", 22L)),
+          rep(str_c("T", strrep("A", 60L)), 2L), "T", "T"),
+  INFO = c("SVLEN=22", "AF=0.01;SVLEN=60", "SVLEN=22,60", "SVLEN=.", "SVLEN=-60", "SVLEN=60")
+)
+stopifnot(identical(.sv_type_from_vcf(reported_lengths)$sv_type,
+                    c(NA_character_, "INS", "INS", "INS", "DEL", NA_character_)))
+
+id_records <- tibble(
+  ID = c("chr13-113812823-INS-22", "chr13-113812824-INS-22", "chr13-113812825-INS-22",
+         "chr13-113812826-DEL-22", "sample-INS-22"),
+  REF = c(rep("T", 3L), str_c("T", strrep("A", 22L)), "T"),
+  ALT = c(rep(str_c("T", strrep("A", 22L)), 2L), "<DUP>", "T", "TA"),
+  INFO = c(".", "SVTYPE=INV", "SVTYPE=DEL", ".", ".")
+)
+id_types <- .sv_type_from_vcf(id_records)
+stopifnot(
+  identical(id_types$sv_type, c("INS", "INV", "DUP", "DEL", NA_character_)),
+  identical(id_types$sv_type_source,
+            c("variant ID", "INFO/SVTYPE", "symbolic ALT", "variant ID", NA_character_))
 )
 for (bad in c("", "DEL,,INS", "DEL+DEL", "DEL+DUP,DUP+DEL", "BND")) {
   stopifnot(inherits(try(.sv_pgen_parse_masks(bad), silent = TRUE), "try-error"))
@@ -133,6 +172,16 @@ test_pgen_cli <- function() {
   stopifnot(is.null(attr(result, "status")))
   empty <- read_tsv("single_variant_results.tsv", show_col_types = FALSE)
   stopifnot(nrow(empty) == 0L, identical(names(empty), names(.sv_pgen_empty_followup())))
+  follow_rows <- follow %>%
+    mutate(gene_id = "g1", gene_symbol = "A", chromosome = "1", .before = 1L)
+  write_tsv(mutate(follow_rows[1L, ], sv_length_bp = 17), "new-follow-up.tsv")
+  write_tsv(select(follow_rows[2L, ], -any_of("sv_length_bp")), "old-follow-up.tsv")
+  writeLines(c("new-follow-up.tsv", "old-follow-up.tsv"), "follow-up-list.txt")
+  result <- run("gather-follow-up", "--follow-up-list", "follow-up-list.txt")
+  stopifnot(is.null(attr(result, "status")))
+  combined <- read_tsv("single_variant_results.tsv", show_col_types = FALSE)
+  stopifnot(identical(combined$variant_id, c("del", "dup")),
+            identical(combined$sv_length_bp, c(17, NA_real_)))
   unresolved <- run("scan", "--pgen", "gs://test/genotypes.pgen")
   stopifnot(attr(unresolved, "status") != 0L,
             any(grepl("Localization error for PGEN: unresolved URI", unresolved, fixed = TRUE)))

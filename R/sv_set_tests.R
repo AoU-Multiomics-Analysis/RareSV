@@ -297,23 +297,37 @@ extract_sv_by_id <- function(vcf_file, variant_id, region = NULL, tabix_path = "
     source[annotated] <- "INFO/SVTYPE"
   }
 
-  # Infer a simple deletion only when the retained sequence matches REF.
+  if ("ID" %in% names(raw_sv)) {
+    id_type <- str_match(
+      raw_sv$ID, "^chr[[:alnum:]_.]+-[1-9][0-9]*-(DEL|DUP|INS|INV)-[1-9][0-9]*$"
+    )[, 2L]
+    named <- which(is.na(sv_type) & !is.na(id_type))
+    sv_type[named] <- id_type[named]
+    source[named] <- "variant ID"
+  }
+
+  # Infer a simple SV only when the longer allele retains the shorter sequence.
   if ("REF" %in% names(raw_sv)) {
     ref <- as.character(raw_sv$REF)
-    candidates <- which(is.na(sv_type) & (nchar(ref) - nchar(alt) >= 50L))
-    ref_sequence <- toupper(ref[candidates])
-    alt_sequence <- toupper(alt[candidates])
-    is_deletion <- str_detect(ref_sequence, "^[ACGTN]+$") &
-      str_detect(alt_sequence, "^[ACGTN]+$") &
-      (startsWith(ref_sequence, alt_sequence) | endsWith(ref_sequence, alt_sequence))
-    deletion_rows <- candidates[which(is_deletion)]
-    sv_type[deletion_rows] <- "DEL"
-    source[deletion_rows] <- "REF/ALT sequences"
+    length_change <- nchar(alt) - nchar(ref)
+    length_bp <- abs(length_change)
+    if ("INFO" %in% names(raw_sv)) {
+      length_bp <- coalesce(.sv_info_svlen(raw_sv$INFO), length_bp)
+    }
+    candidates <- which(is.na(sv_type) & length_change != 0L & length_bp >= 50L)
+    insertion <- length_change[candidates] > 0L
+    shorter <- toupper(if_else(insertion, ref[candidates], alt[candidates]))
+    longer <- toupper(if_else(insertion, alt[candidates], ref[candidates]))
+    matches <- str_detect(shorter, "^[ACGTN]+$") & str_detect(longer, "^[ACGTN]+$") &
+      (startsWith(longer, shorter) | endsWith(longer, shorter))
+    rows <- candidates[which(matches)]
+    sv_type[rows] <- if_else(length_change[rows] > 0L, "INS", "DEL")
+    source[rows] <- "REF/ALT sequences"
   }
   tibble(sv_type = sv_type, sv_type_source = source)
 }
 
-# Prefer symbolic ALT, then INFO/SVTYPE, then evidence of a simple deletion.
+# Check symbolic ALT, INFO/SVTYPE, the variant ID, and REF/ALT sequences in that order.
 mask_sv_types <- function(raw_sv, sv_types = NULL) {
   if (is.null(sv_types)) return(raw_sv)
   if (!is.character(sv_types) || !length(sv_types) || anyNA(sv_types) ||
@@ -659,6 +673,11 @@ read_cds_gtf <- function(gtf_file) {
 
 .sv_info_end <- function(info) {
   as.numeric(str_match(info, "(?:^|;)END=([0-9]+)(?:;|$)")[, 2L])
+}
+
+.sv_info_svlen <- function(info) {
+  length_bp <- abs(as.numeric(str_match(info, "(?:^|;)SVLEN=([+-]?[0-9]+)(?:;|$)")[, 2L]))
+  replace(length_bp, !is.finite(length_bp) | length_bp == 0 | length_bp > .Machine$integer.max, NA_real_)
 }
 
 .sv_cds_spans <- function(raw) {

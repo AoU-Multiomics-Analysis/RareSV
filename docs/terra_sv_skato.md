@@ -23,6 +23,7 @@ chromosome	pgen	pvar	psam	phenotype_bed
 ```
 
 - Use one PLINK 2 fileset per chromosome. The `.pvar` must have a `#CHROM` header and preserve the original ALT alleles. Keep `INFO/END` for symbolic deletions and duplications. The pipeline uses the same affected-span rules as the VCF helper. It logs the count of records with unresolved spans.
+- The scan keeps unique PVAR IDs. For missing or repeated IDs, it uses `pvar:<chromosome>:<record number>` in the follow-up table. Record numbers start at 1 and exclude header lines. The scan adds a numeric suffix if the generated ID matches a source ID. Use the original PVAR for the run to trace these records.
 - The pipeline reads diploid hard calls with `pgenlibr`. Missing hard calls remain missing by default. If every missing hard call represents a confirmed noncarrier, set `missing_pgen_as_reference` to `true` in Workbench or pass `--missing-pgen-as-reference` to the input generator. The scan uses dosage zero for all missing SV hard calls before genotype QC.
 - Each phenotype BED starts with `#chr`, `start`, `end`, and `gene_id`, followed by one column per participant and an optional `gene_symbol` column. Use one row per gene and the same chromosome as the PLINK fileset. The sample column names must match `IID` in the PSAM. Plain `.bed` and gzip-compressed `.bed.gz` files are accepted.
 - Use the same reference assembly for the phenotype BED and the PVAR. Use that assembly for the GTF if you supply one.
@@ -62,12 +63,16 @@ To select SVs by CDS overlap, supply `cds_gtf` in Terra or pass `--cds-gtf gs://
 
 Each scan matches PSAM IIDs to finite trait scores, then applies the covariate filters. It tests the selected masks with the same quantitative null model per gene. The LoF term enters the model when the flag varies among retained participants. Defaults are alternate-allele frequency ≤1% and missing hard calls ≤5%.
 
-Set `sv_masks` in Workbench or pass `--sv-masks` to the input generator. The default is `DEL,DUP,DEL+DUP`. Separate masks with commas and join types within a mask with `+`. For example, `DEL,DUP,DEL+DUP,INS` adds an insertion-only mask, and `DEL,DUP,INS,DEL+DUP+INS` includes a pooled mask for all three types. The workflow uses the PVAR `POS` as a one-base anchor for each insertion. The PVAR must identify it as an insertion through symbolic `ALT` or `INFO/SVTYPE`. ACAT combines the available p-values from the selected masks, and follow-up uses the same masks.
+Set `sv_masks` in Workbench or pass `--sv-masks` to the input generator. The default is `DEL,DUP,DEL+DUP`. Separate masks with commas and join types within a mask with `+`. For example, `DEL,DUP,DEL+DUP,INS` adds an insertion-only mask, and `DEL,DUP,INS,DEL+DUP+INS` includes a pooled mask for all three types. ACAT combines the available p-values from the selected masks, and follow-up uses the same masks.
+
+The workflow uses the PVAR `POS` as a one-base anchor for each insertion. It first checks symbolic `ALT` and `INFO/SVTYPE`. If both lack the type, it reads the type from IDs in `chr<chromosome>-<position>-<type>-<length>` format. For example, `chr13-113812823-INS-22` gives type `INS`.
+
+If these fields give no type, the workflow compares `REF` and `ALT` to find simple insertions and deletions. This step uses a 50 bp minimum. It uses the magnitude of `INFO/SVLEN` when the value is valid. Otherwise, it uses the difference in allele lengths.
 
 - `mask_results.tsv` gives raw SKAT-O p-values, sample and SV counts, and mask status. An empty mask has no p-value.
 - `gene_results.tsv` gives the equal-weight Cauchy p-value per gene and one FDR correction across all chromosomes. Storey q-values are the default. Set `fdr_method` to `BH` to use Benjamini–Hochberg. If the Storey estimate fails, the task logs the reason and returns missing q-values.
 - `significant_genes.tsv` contains genes with `q_value < 0.05`.
-- `single_variant_results.tsv` contains one row per gene and SV tested in the follow-up. It gives the SV ID and type, the masks that tested it, the dosage effect and 95% confidence interval, the nominal regression p-value, and the parent gene p-value and q-value.
+- `single_variant_results.tsv` contains one row per gene and SV tested in the follow-up. It gives the SV ID and type, the masks that tested it, the dosage effect and 95% confidence interval, the nominal regression p-value, and the parent gene p-value and q-value. The `sv_length_bp` column gives the length recorded in `INFO/SVLEN` as a positive value. It contains `NA` when the PVAR has no valid length for that record.
 
 A gene with one valid mask and no failed masks keeps its mask p-value. A gene with a failed mask has status `incomplete`. It stays in the FDR family at p=1 and has no reported gene p-value or q-value. A gene with no eligible SV test has status `no_test`.
 

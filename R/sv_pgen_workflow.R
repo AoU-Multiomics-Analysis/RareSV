@@ -21,6 +21,17 @@
   recode(x, "23" = "X", "24" = "Y", "26" = "MT", "M" = "MT")
 }
 
+.sv_pgen_variant_ids <- function(ids, chromosome) {
+  missing <- is.na(ids) | str_trim(ids) %in% c("", ".")
+  rows <- which(missing | duplicated(ids) | duplicated(ids, fromLast = TRUE))
+  if (!length(rows)) return(ids)
+
+  # Reserve all source IDs so generated IDs cannot collide with them.
+  generated <- str_c("pvar:", chromosome, ":", rows)
+  ids[rows] <- tail(make.unique(c(unique(ids[!missing]), generated), sep = ":"), length(rows))
+  ids
+}
+
 .sv_local_input <- function(path, label) {
   if (length(path) != 1L || is.na(path) || !nzchar(path)) {
     stop("Supply a path for ", label, ".")
@@ -80,13 +91,13 @@
     .sv_target_output() %>%
     dplyr::select(-region) %>%
     mutate(REF = NA_character_, INFO_END = NA_real_, n_lof_carriers = NA_integer_,
-           lof_covariate_used = NA)
+           lof_covariate_used = NA, sv_length_bp = NA_real_)
 }
 
 .sv_pgen_empty_followup <- function() {
   .sv_pgen_followup_rows() %>%
     mutate(gene_id = NA_character_, gene_symbol = NA_character_, chromosome = NA_character_, .before = 1L) %>%
-    mutate(gene_p_value = NA_real_, gene_q_value = NA_real_)
+    mutate(gene_p_value = NA_real_, gene_q_value = NA_real_, .before = sv_length_bp)
 }
 
 .sv_pgen_test_gene <- function(pheno, Z, sv_types, lof_status, lof_missing_as_noncarrier,
@@ -159,6 +170,7 @@
                                            collapse = ",")),
       CHROM = records$CHROM, POS = as.integer(records$POS), REF = records$REF, ALT = records$ALT,
       INFO_END = .sv_info_end(records$INFO),
+      sv_length_bp = .sv_info_svlen(records$INFO),
       n_lof_carriers = model$lof_qc$n_lof_carriers, lof_covariate_used = model$lof_qc$lof_covariate_used
     )
   .sv_fit_followup(out, Z[, ids, drop = FALSE], model)
@@ -258,7 +270,7 @@
     stop("Window padding must be an integer from 0 to 2147483647 bp.")
   }
   chr <- .sv_pgen_chr(chromosome)
-  pvar <- .sv_pgen_read_tsv(pvar_path, skip = "#CHROM")
+  pvar <- .sv_pgen_read_tsv(pvar_path, skip = "#CHROM", na.strings = NULL)
   if (!all(c("#CHROM", "POS", "ID", "REF", "ALT") %in% names(pvar))) {
     stop("PVAR must have #CHROM, POS, ID, REF, and ALT columns.")
   }
@@ -312,9 +324,12 @@
     symbols <- coalesce(symbols, cds_symbols$gene_symbol[match(trait_keys, cds_symbols$gene_id)])
   }
   links <- .sv_pgen_interval_links(pvar, intervals, masks)
-  if (anyNA(pvar$ID[links$pgen_index]) || any(pvar$ID[links$pgen_index] %in% c("", ".")) ||
-      anyDuplicated(pvar$ID[unique(links$pgen_index)])) {
-    stop("Overlapping SVs must have unique, nonblank PVAR IDs.")
+  source_ids <- pvar$ID
+  pvar$ID <- .sv_pgen_variant_ids(source_ids, chr)
+  n_replaced <- sum(is.na(source_ids) | source_ids != pvar$ID)
+  if (n_replaced) {
+    message("Chromosome ", chr, ": using row-based IDs for ", n_replaced,
+            " PVAR records with missing or duplicate IDs.")
   }
   links_by_gene <- split(seq_len(nrow(links)), links$gene_id)
   lof <- .sv_prepare_lof_table(
@@ -326,8 +341,16 @@
   covariates <- if (!is.null(covariate_path)) {
     .sv_pgen_read_tsv(covariate_path, colClasses = list(character = "sample_id"))
   }
+  if (anyNA(source_ids) || any(source_ids == "")) {
+    # The PVAR reader treats a blank ID as whitespace and can shift the allele fields.
+    pvar_path <- tempfile(fileext = ".pvar")
+    on.exit(unlink(pvar_path), add = TRUE)
+    pvar %>%
+      select(`#CHROM` = CHROM, POS, ID, REF, ALT) %>%
+      data.table::fwrite(file = pvar_path, sep = "\t", quote = FALSE)
+  }
   pvar_handle <- pgenlibr::NewPvar(pvar_path)
-  on.exit(pgenlibr::ClosePvar(pvar_handle), add = TRUE)
+  on.exit(pgenlibr::ClosePvar(pvar_handle), add = TRUE, after = FALSE)
   pgen <- pgenlibr::NewPgen(pgen_path, pvar = pvar_handle, sample_subset = sample_index)
   on.exit(pgenlibr::ClosePgen(pgen), add = TRUE, after = FALSE)
   if (pgenlibr::GetRawSampleCt(pgen) != nrow(psam) || pgenlibr::GetVariantCt(pgen) != nrow(pvar)) {
@@ -365,7 +388,7 @@
     if (!is.null(significant_genes)) {
       hit <- match(id, significant_genes$gene_id)
       result <- mutate(result, gene_p_value = significant_genes$p_value[[hit]],
-                       gene_q_value = significant_genes$q_value[[hit]])
+                       gene_q_value = significant_genes$q_value[[hit]], .before = sv_length_bp)
     }
     result %>% mutate(gene_id = .env$id, gene_symbol = .env$symbols[[index]],
                       chromosome = .env$chr, .before = 1L)
