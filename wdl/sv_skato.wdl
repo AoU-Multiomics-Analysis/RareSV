@@ -4,6 +4,7 @@ struct SvSkatoRunSettings {
   String chromosome_manifest
   String? cds_gtf
   String lof_table
+  String? gene_list
   String? covariates
   String? covariate_columns
   Boolean? lof_missing_as_noncarrier
@@ -39,6 +40,7 @@ workflow sv_skato {
   # Keep the paths as metadata in the parser output. Make them File inputs before the consuming calls.
   File selected_chromosome_manifest = settings.chromosome_manifest
   File selected_lof_table = settings.lof_table
+  File? selected_gene_list = settings.gene_list
   File? selected_cds_gtf = settings.cds_gtf
   File? selected_covariates = settings.covariates
   String selected_covariate_columns = select_first([settings.covariate_columns, ""])
@@ -78,6 +80,7 @@ workflow sv_skato {
         phenotype_bed = phenotype_bed_file,
         cds_gtf = selected_cds_gtf,
         lof_table = selected_lof_table,
+        gene_list = selected_gene_list,
         covariates = selected_covariates,
         significant_genes = initial_scan.significant_genes,
         covariate_columns = selected_covariate_columns,
@@ -119,6 +122,7 @@ workflow sv_skato {
           phenotype_bed = follow_up_bed,
           cds_gtf = selected_cds_gtf,
           lof_table = selected_lof_table,
+          gene_list = selected_gene_list,
           covariates = selected_covariates,
           covariate_columns = selected_covariate_columns,
           lof_missing_as_noncarrier = selected_lof_missing_as_noncarrier,
@@ -169,7 +173,7 @@ task parse_run_manifest {
     LC_ALL=C awk '
       BEGIN {
         FS = "\t"
-        register("chromosome_manifest cds_gtf lof_table covariates", "file")
+        register("chromosome_manifest cds_gtf lof_table covariates gene_list", "file")
         register("lof_missing_as_noncarrier missing_pgen_as_reference follow_up", "boolean")
         register("window_padding_bp scan_disk_gb gather_disk_gb", "integer")
         register("max_alt_af max_missing", "fraction")
@@ -340,6 +344,7 @@ task test_chromosome {
     File phenotype_bed
     File? cds_gtf
     File lof_table
+    File? gene_list
     File? covariates
     File? significant_genes
     String covariate_columns
@@ -359,12 +364,16 @@ task test_chromosome {
     export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1
     chromosome='~{sub(chromosome, "'", "'\"'\"'")}'
     cds_annotation='~{if defined(cds_gtf) then sub(select_first([cds_gtf]), "'", "'\"'\"'") else ""}'
+    gene_list_file='~{if defined(gene_list) then sub(select_first([gene_list]), "'", "'\"'\"'") else ""}'
     covariate_file='~{if defined(covariates) then sub(select_first([covariates]), "'", "'\"'\"'") else ""}'
     covariate_names='~{sub(covariate_columns, "'", "'\"'\"'")}'
     follow_up_file='~{if defined(significant_genes) then sub(select_first([significant_genes]), "'", "'\"'\"'") else ""}'
     extra_args=()
     if [[ -n "$cds_annotation" ]]; then
       extra_args+=(--gtf "$cds_annotation")
+    fi
+    if [[ -n "$gene_list_file" ]]; then
+      extra_args+=(--gene-list "$gene_list_file")
     fi
     if [[ -n "$covariate_file" ]]; then
       extra_args+=(--covariates "$covariate_file")

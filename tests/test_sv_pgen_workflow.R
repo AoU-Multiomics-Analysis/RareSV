@@ -208,7 +208,8 @@ test_pgen_cli <- function() {
   write_tsv(mutate(rows, gene_id = "g3", chromosome = "3", status = c("ok", "error", "ok"),
                    p_value = c(0.001, NA, 0.001),
                    error_message = c(NA, "synthetic failure", NA)), "third.tsv")
-  writeLines(file.path(work, c("first shard's.tsv", "second.tsv", "third.tsv")), "files.txt")
+  write_tsv(slice_head(rows, n = 0L), "empty.tsv")
+  writeLines(file.path(work, c("empty.tsv", "first shard's.tsv", "second.tsv", "third.tsv")), "files.txt")
   run <- function(...) {
     suppressWarnings(system2(runner, shQuote(c(script, ...)), stdout = TRUE, stderr = TRUE))
   }
@@ -224,6 +225,10 @@ test_pgen_cli <- function() {
             isTRUE(all.equal(genes$by_padj, c(0.0275, 0.055, NA))),
             identical(significant$gene_id, "g1"),
             identical(readLines("follow_up_manifest.tsv"), first))
+  writeLines("empty.tsv", "empty-shard-list.txt")
+  no_genes <- run("gather", "--mask-list", "empty-shard-list.txt", "--fdr-method", "BH")
+  stopifnot(attr(no_genes, "status") != 0L,
+            any(grepl("No eligible genes matched across the chromosome shards", no_genes, fixed = TRUE)))
   writeLines(character(), "empty-list.txt")
   result <- run("gather-follow-up", "--follow-up-list", "empty-list.txt")
   stopifnot(is.null(attr(result, "status")))
@@ -264,6 +269,10 @@ test_pgen_cli <- function() {
                     "--phenotype-bed", "input", "--lof", "input", "--gtf", "gs://test/cds.gtf")
   stopifnot(attr(unresolved, "status") != 0L,
             any(grepl("Localization error for CDS GTF: unresolved URI", unresolved, fixed = TRUE)))
+  unresolved <- run("scan", "--pgen", "input", "--pvar", "input", "--psam", "input",
+                    "--phenotype-bed", "input", "--lof", "input", "--gene-list", "gs://test/genes.txt")
+  stopifnot(attr(unresolved, "status") != 0L,
+            any(grepl("Localization error for gene list: unresolved URI", unresolved, fixed = TRUE)))
   writeLines("gs://test/mask.tsv", "files.txt")
   unresolved <- run("gather", "--mask-list", "files.txt")
   stopifnot(attr(unresolved, "status") != 0L,
@@ -277,6 +286,18 @@ test_pgen_cli <- function() {
             any(grepl("Localization error for gene results: unresolved URI", unresolved, fixed = TRUE)))
 }
 test_pgen_cli()
+
+test_gene_list <- function() {
+  path <- tempfile(fileext = ".txt")
+  on.exit(unlink(path))
+  writeLines(c("gene_id", "ENSG00000000001.2", " ENSG00000000001 ", "", "ENSG00000000002.1_PAR_Y"), path)
+  stopifnot(identical(.sv_pgen_read_gene_list(path), c("ENSG00000000001", "ENSG00000000002_PAR_Y")))
+  for (lines in list(c("gene_id", " "), c("ENSG00000000001\tENSG00000000002"))) {
+    writeLines(lines, path)
+    stopifnot(inherits(try(.sv_pgen_read_gene_list(path), silent = TRUE), "try-error"))
+  }
+}
+test_gene_list()
 
 test_phenotype_bed <- function() {
   path <- tempfile(fileext = ".bed.gz")

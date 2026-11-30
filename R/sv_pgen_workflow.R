@@ -270,6 +270,16 @@
     as_tibble()
 }
 
+.sv_pgen_read_gene_list <- function(path) {
+  ids <- str_trim(readr::read_lines(path, skip_empty_rows = TRUE))
+  ids <- ids[nzchar(ids)]
+  if (length(ids) && ids[[1L]] == "gene_id") ids <- ids[-1L]
+  if (!length(ids) || anyNA(.sv_gene_label(ids)) || any(str_detect(ids, "[[:space:],]"))) {
+    stop("The gene list must contain one gene ID per line and at least one gene ID.")
+  }
+  unique(.sv_stable_gene_id(ids))
+}
+
 .sv_pgen_read_phenotype_bed <- function(path, chromosome) {
   bed <- readr::read_tsv(path, na = c("", "NA", "NaN", "."), show_col_types = FALSE,
                          name_repair = "check_unique")
@@ -301,7 +311,7 @@
                           covariate_path = NULL, covariate_cols = character(),
                           max_alt_af = 0.01, max_missing = 0.05, lof_missing_as_noncarrier = TRUE,
                           missing_pgen_as_reference = FALSE, significant_genes = NULL,
-                          masks = .sv_pgen_masks) {
+                          masks = .sv_pgen_masks, gene_ids = NULL) {
   stopifnot(length(chromosome) == 1L, !is.na(chromosome), nzchar(chromosome),
             is.finite(max_alt_af), max_alt_af > 0, max_alt_af <= 1,
             is.finite(max_missing), max_missing >= 0, max_missing <= 1,
@@ -313,6 +323,47 @@
     stop("Window padding must be an integer from 0 to 2147483647 bp.")
   }
   chr <- .sv_pgen_chr(chromosome)
+  traits <- .sv_pgen_read_phenotype_bed(phenotype_bed_path, chromosome)
+  trait_keys <- .sv_stable_gene_id(traits$gene_id)
+  intervals <- if (is.null(gtf_path)) {
+    # Pad the BED interval, then convert the left endpoint to a 1-based coordinate.
+    message("Using phenotype BED intervals with ", window_padding_bp, " bp of padding on each side.")
+    tibble(gene_id = trait_keys, chrom = chr,
+           start = pmax(0, traits$start - window_padding_bp) + 1,
+           end = pmin(traits$end + as.double(window_padding_bp), .Machine$integer.max))
+  } else {
+    message("Using CDS intervals from the GTF.")
+    read_cds_gtf(gtf_path) %>%
+      mutate(gene_id = .sv_stable_gene_id(gene_id)) %>%
+      filter(gene_id %in% .env$trait_keys, .sv_pgen_chr(chrom) == .env$chr)
+  }
+  empty_status <- if (is.null(gtf_path)) "no_overlapping_sv" else "no_cds_sv"
+  selected <- which(trait_keys %in% intervals$gene_id)
+  if (is.null(gene_ids)) {
+    if (!length(selected)) stop("No phenotype BED rows match CDS genes on chromosome ", chromosome, ".")
+  } else {
+    selected <- selected[trait_keys[selected] %in% gene_ids]
+    message("Chromosome ", chromosome, ": ", length(selected), " of ", length(gene_ids),
+            " listed genes match the phenotype and interval filters.")
+  }
+  if (!is.null(significant_genes)) {
+    significant_genes <- filter(significant_genes, .sv_pgen_chr(.data$chromosome) == .env$chr)
+    if (anyDuplicated(significant_genes$gene_id) ||
+        any(!significant_genes$gene_id %in% trait_keys[selected])) {
+      stop("Significant gene IDs must match distinct eligible genes on chromosome ", chromosome, ".")
+    }
+    selected <- selected[trait_keys[selected] %in% significant_genes$gene_id]
+  }
+  if (!length(selected)) {
+    if (!is.null(significant_genes)) return(.sv_pgen_empty_followup())
+    return(.sv_pgen_mask_rows(masks = masks) %>%
+             mutate(gene_id = NA_character_, gene_symbol = NA_character_, chromosome = NA_character_, .before = 1L) %>%
+             slice_head(n = 0L))
+  }
+  if (!is.null(gene_ids) || !is.null(significant_genes)) {
+    intervals <- filter(intervals, .data$gene_id %in% .env$trait_keys[.env$selected])
+  }
+
   pvar <- .sv_pgen_read_tsv(pvar_path, skip = "#CHROM", na.strings = NULL)
   if (!all(c("#CHROM", "POS", "ID", "REF", "ALT") %in% names(pvar))) {
     stop("PVAR must have #CHROM, POS, ID, REF, and ALT columns.")
@@ -329,37 +380,11 @@
   if ("#IID" %in% names(psam)) psam <- rename(psam, IID = `#IID`)
   if (!"IID" %in% names(psam) || !nrow(psam) || anyNA(.sv_gene_label(psam$IID)) ||
       anyDuplicated(psam$IID)) stop("PSAM must have unique, nonblank IID values.")
-  traits <- .sv_pgen_read_phenotype_bed(phenotype_bed_path, chromosome)
   score_columns <- setdiff(names(traits)[-(1:4)], "gene_symbol")
   sample_index <- which(psam$IID %in% score_columns)
   if (!length(sample_index)) stop("No PSAM IIDs match phenotype BED sample columns.")
   sample_ids <- psam$IID[sample_index]
-  trait_keys <- .sv_stable_gene_id(traits$gene_id)
-  intervals <- if (is.null(gtf_path)) {
-    # Pad the BED interval, then convert the left endpoint to a 1-based coordinate.
-    message("Using phenotype BED intervals with ", window_padding_bp, " bp of padding on each side.")
-    tibble(gene_id = trait_keys, chrom = chr,
-           start = pmax(0, traits$start - window_padding_bp) + 1,
-           end = pmin(traits$end + as.double(window_padding_bp), .Machine$integer.max))
-  } else {
-    message("Using CDS intervals from the GTF.")
-    read_cds_gtf(gtf_path) %>%
-      mutate(gene_id = .sv_stable_gene_id(gene_id)) %>%
-      filter(gene_id %in% .env$trait_keys, .sv_pgen_chr(chrom) == .env$chr)
-  }
-  empty_status <- if (is.null(gtf_path)) "no_overlapping_sv" else "no_cds_sv"
-  selected <- which(trait_keys %in% intervals$gene_id)
-  if (!length(selected)) stop("No phenotype BED rows match CDS genes on chromosome ", chromosome, ".")
-  if (!is.null(significant_genes)) {
-    significant_genes <- filter(significant_genes, .sv_pgen_chr(.data$chromosome) == .env$chr)
-    if (anyDuplicated(significant_genes$gene_id) ||
-        any(!significant_genes$gene_id %in% trait_keys[selected])) {
-      stop("Significant gene IDs must match distinct eligible genes on chromosome ", chromosome, ".")
-    }
-    selected <- selected[trait_keys[selected] %in% significant_genes$gene_id]
-    if (!length(selected)) return(.sv_pgen_empty_followup())
-    intervals <- filter(intervals, .data$gene_id %in% .env$trait_keys[.env$selected])
-  }
+
   symbols <- if ("gene_symbol" %in% names(traits)) .sv_gene_label(traits$gene_symbol) else
     rep(NA_character_, nrow(traits))
   if ("gene_symbol" %in% names(intervals)) {
@@ -447,7 +472,7 @@
     options <- list(
       option("--pgen"), option("--pvar"), option("--psam"), option("--phenotype-bed"), option("--gtf"),
       option("--lof"), option("--chromosome"), option("--covariates"), option("--covariate-cols"),
-      option("--significant-genes"),
+      option("--gene-list"), option("--significant-genes"),
       option("--sv-masks"),
       option("--window-padding-bp", type = "integer", default = 1000000L),
       option("--max-alt-af", type = "double", default = 0.01),
@@ -461,6 +486,7 @@
                            `phenotype BED` = opt$phenotype_bed, LoF = opt$lof), .sv_local_input)
     gtf_path <- if (!is.null(opt$gtf)) .sv_local_input(opt$gtf, "CDS GTF")
     cov_path <- if (!is.null(opt$covariates)) .sv_local_input(opt$covariates, "covariates")
+    gene_ids <- if (!is.null(opt$gene_list)) .sv_pgen_read_gene_list(.sv_local_input(opt$gene_list, "gene list"))
     cov_cols <- if (!is.null(opt$covariate_cols)) str_trim(str_split_1(opt$covariate_cols, ",")) else character()
     if (xor(!is.null(cov_path), length(cov_cols) > 0L)) {
       stop("Supply both a covariate file and the covariate column names.")
@@ -477,7 +503,7 @@
       covariate_path = cov_path, covariate_cols = cov_cols, max_alt_af = opt$max_alt_af,
       max_missing = opt$max_missing, lof_missing_as_noncarrier = !opt$unknown_unlisted_lof,
       missing_pgen_as_reference = opt$missing_pgen_as_reference, significant_genes = significant_genes,
-      masks = .sv_pgen_parse_masks(opt$sv_masks)
+      masks = .sv_pgen_parse_masks(opt$sv_masks), gene_ids = gene_ids
     )
     file <- if (is.null(significant_genes)) "mask_results.tsv" else "single_variant_results.tsv"
     readr::write_tsv(results, file)
@@ -497,7 +523,8 @@
         error_message = readr::col_character(), warnings = readr::col_character(),
         p_value = readr::col_double()
       ), show_col_types = FALSE)
-    }) %>% list_rbind()
+    }) %>% keep(~ nrow(.x) > 0L) %>% list_rbind()
+    if (!nrow(raw)) stop("No eligible genes matched across the chromosome shards. Check the gene list and phenotype inputs.")
     genes <- .sv_pgen_gene_results(raw, opt$fdr_method, .sv_pgen_parse_masks(opt$sv_masks))
     significant <- filter(genes, significant)
     readr::write_tsv(raw, "mask_results.tsv")

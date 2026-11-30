@@ -58,7 +58,7 @@ def check_commands(document, directory, files):
     runtime = dict(docker_image="test/image:1", task_memory="2 GB", disk_gb=10)
     mask_spec = "INS,DEL+DUP+INS"
     uris = {name: f"gs://test/{name}" for name in
-            ("gtf", "lof", "cov", "chr1", "chr2", "parsed_manifest", "significant_genes", "gene_results")}
+            ("gtf", "lof", "cov", "gene_list", "chr1", "chr2", "parsed_manifest", "significant_genes", "gene_results")}
     uris.update({key: uri for key, uri in files.items() if key != "chromosome"})
     paths = {}
     for name, uri in uris.items():
@@ -70,6 +70,7 @@ def check_commands(document, directory, files):
         **files,
         cds_gtf=uris["gtf"],
         lof_table=uris["lof"],
+        gene_list=uris["gene_list"],
         significant_genes=None,
         covariates=uris["cov"],
         covariate_columns="age,PC1",
@@ -84,7 +85,7 @@ def check_commands(document, directory, files):
     assert args[:2] == ["/opt/sv-skato/sv_pgen_workflow.R", "scan"]
     for flag, key in (("pgen", "pgen"), ("pvar", "pvar"), ("psam", "psam"),
                       ("phenotype-bed", "phenotype_bed"), ("gtf", "gtf"), ("lof", "lof"),
-                      ("covariates", "cov")):
+                      ("covariates", "cov"), ("gene-list", "gene_list")):
         assert args[args.index("--" + flag) + 1] == str(paths[uris[key]])
     assert "--unknown-unlisted-lof" in args
     assert "--missing-pgen-as-reference" in args
@@ -94,12 +95,13 @@ def check_commands(document, directory, files):
     follow_up = dict(scan, significant_genes=uris["significant_genes"])
     args = render_and_capture(tasks["test_chromosome"], follow_up, paths, directory)
     assert args[args.index("--significant-genes") + 1] == str(paths[uris["significant_genes"]])
+    assert args[args.index("--gene-list") + 1] == str(paths[uris["gene_list"]])
     assert args[args.index("--sv-masks") + 1] == mask_spec
     args = render_and_capture(tasks["test_chromosome"],
-                              dict(scan, cds_gtf=None, covariates=None, covariate_columns="",
+                              dict(scan, cds_gtf=None, covariates=None, covariate_columns="", gene_list=None,
                                    lof_missing_as_noncarrier=True, missing_pgen_as_reference=False),
                               paths, directory)
-    assert all(flag not in args for flag in ("--gtf", "--covariates", "--covariate-cols",
+    assert all(flag not in args for flag in ("--gtf", "--covariates", "--covariate-cols", "--gene-list",
                                             "--unknown-unlisted-lof", "--missing-pgen-as-reference"))
 
     results = [uris["chr1"], uris["chr2"]]
@@ -173,6 +175,7 @@ def check_run_manifest(document, directory):
     expected = {
         "chromosome_manifest": "gs://test/chromosomes' $quoted.tsv",
         "lof_table": "gs://test/lof.tsv.gz",
+        "gene_list": "gs://test/genes' filter.txt",
         "cds_gtf": "gs://test/genes.gtf.gz",
         "covariates": 'gs://test/covariates "quoted" \\file.tsv',
         "covariate_columns": "age,PC1",
@@ -226,20 +229,26 @@ def check_run_manifest(document, directory):
         if isinstance(declaration, WDL.Tree.Decl):
             value = declaration.expr.eval(scan_env, stdlib)
             scan_env = scan_env.bind(declaration.name, value.coerce(declaration.type))
-    for name in ("lof_table", "cds_gtf", "covariates"):
+    for name in ("lof_table", "cds_gtf", "covariates", "gene_list"):
         value = scan_call.inputs[name].eval(scan_env, stdlib)
         assert isinstance(value, WDL.Value.File)
         assert value.value == expected[name]
     scan_inputs = {key: expr.eval(scan_env, stdlib).json for key, expr in scan_call.inputs.items()}
     assert scan_inputs["significant_genes"] is None
     paths = {scan_inputs[key]: directory / f"local {key}'s file"
-             for key in ("pgen", "pvar", "psam", "phenotype_bed", "lof_table", "cds_gtf", "covariates")}
+             for key in ("pgen", "pvar", "psam", "phenotype_bed", "lof_table", "cds_gtf", "covariates", "gene_list")}
+    paths[expected["gene_list"]] = directory / "gene list's $(touch unexpected-command).txt"
     for path in paths.values():
         path.touch()
     scan = next(t for t in document.tasks if t.name == "test_chromosome")
     args = render_and_capture(scan, scan_inputs, paths, directory, CloudCommandStdLib)
-    for flag, key in (("--lof", "lof_table"), ("--gtf", "cds_gtf"), ("--covariates", "covariates")):
+    for flag, key in (("--lof", "lof_table"), ("--gtf", "cds_gtf"), ("--covariates", "covariates"),
+                      ("--gene-list", "gene_list")):
         assert args[args.index(flag) + 1] == str(paths[expected[key]])
+    assert not (directory / "unexpected-command").exists()
+    follow_up_scan = next(node for node in descendants(document.workflow)
+                          if isinstance(node, WDL.Tree.Call) and node.name == "follow_up_chromosome")
+    assert follow_up_scan.inputs["gene_list"].eval(env, stdlib) == scan_env["selected_gene_list"]
     assert args[args.index("--sv-masks") + 1] == expected["sv_masks"]
     assert "--missing-pgen-as-reference" in args
     assert "--unknown-unlisted-lof" in args
@@ -253,6 +262,7 @@ def check_run_manifest(document, directory):
     assert not env["selected_missing_pgen_as_reference"].value
     assert env["selected_follow_up"].value
     assert isinstance(env["selected_cds_gtf"], WDL.Value.Null)
+    assert isinstance(env["selected_gene_list"], WDL.Value.Null)
 
     for lines, error in [
         ([], "expected header"),
@@ -264,6 +274,7 @@ def check_run_manifest(document, directory):
         (rows[:2] + ["follow_up\tyes"], "follow_up"),
         (rows[:2] + ["covariates\tgs://test/covariates"], "covariates and covariate_columns"),
         ([rows[0], "lof_table\t/local/lof.tsv"], "expected a gs:// path for lof_table"),
+        (rows[:2] + ["gene_list\t/local/genes.txt"], "expected a gs:// path for gene_list"),
     ]:
         manifest.write_text("parameter\tvalue\n" + "\n".join(lines) if lines else "", encoding="utf-8")
         result = subprocess.run(["bash", "-c", command], cwd=directory, capture_output=True, text=True)

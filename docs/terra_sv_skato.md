@@ -16,7 +16,9 @@ window_padding_bp	1000000
 
 Use `gs://` URLs for file rows. Use each parameter name once, without the `sv_skato.` prefix. Omit rows for optional values that you want to leave blank or at their defaults. To use covariates, include both `covariates` and `covariate_columns`. Write Boolean values as `true` or `false`.
 
-The optional rows are `cds_gtf`, `covariates`, `covariate_columns`, `lof_missing_as_noncarrier`, `missing_pgen_as_reference`, `sv_masks`, `window_padding_bp`, `max_alt_af`, `max_missing`, `fdr_method`, `follow_up`, `docker_image`, `scan_memory`, `scan_disk_gb`, `gather_memory`, and `gather_disk_gb`. The run manifest parser uses `epadhi/raresv:main`. The `docker_image` row selects an image for the chromosome parser and analysis tasks.
+The optional rows are `gene_list`, `cds_gtf`, `covariates`, `covariate_columns`, `lof_missing_as_noncarrier`, `missing_pgen_as_reference`, `sv_masks`, `window_padding_bp`, `max_alt_af`, `max_missing`, `fdr_method`, `follow_up`, `docker_image`, `scan_memory`, `scan_disk_gb`, `gather_memory`, and `gather_disk_gb`. The run manifest parser uses `epadhi/raresv:main`. The `docker_image` row selects an image for the chromosome parser and analysis tasks.
+
+To restrict the run to a set of genes, add a `gene_list` row with the `gs://` URI of a text file. Use one ID from the phenotype BED `gene_id` column per line. A `gene_id` header is optional. The workflow ignores Ensembl version suffixes and uses the same list for every chromosome. If a chromosome has no matches, its result has only the header. The workflow reports an error if no eligible gene matches on any chromosome. BY and TreeBH use the restricted set of tested genes. Omit the row to test all eligible genes.
 
 Upload the TSV to Cloud Storage, then enter its URI in `sv_skato.run_manifest` in **New job → Prepare inputs**. To prepare inputs JSON for command-line Cromwell, use [the input generator](../scripts/prepare_sv_skato_inputs.py).
 

@@ -7,6 +7,11 @@ run_smoke <- function() {
   on.exit(unlink(fixtures, recursive = TRUE), add = TRUE)
   sample_ids <- paste0("s", 1:25)
   gene_ids <- c("ENSG00000000001", "ENSG00000000002")
+  gene_list <- file.path(fixtures, "shared genes.txt")
+  writeLines(paste0(gene_ids[[1L]], ".2"), gene_list)
+  restricted_paths <- file.path(fixtures, paste0("restricted_chr", seq_along(gene_ids), ".tsv"))
+  scan_script <- normalizePath("R/sv_pgen_workflow.R")
+  runner <- file.path(R.home("bin"), "Rscript")
   custom_masks <- .sv_pgen_parse_masks("INS,DEL+INS")
   gtf <- file.path(fixtures, "coding.gtf")
   writeLines(sprintf('chr%d\tsmoke\tCDS\t100\t140\t.\t+\t0\tgene_id "%s.1";',
@@ -56,9 +61,17 @@ run_smoke <- function() {
                     phenotype_bed_path = phenotype_bed, lof_path = lof,
                     chromosome = as.character(chr), max_alt_af = 0.1, ...)
     }
+    restricted <- withr::with_dir(fixtures, {
+      args <- c(scan_script, "scan", "--chromosome", chr, "--pgen", pgen, "--pvar", pvar, "--psam", psam,
+                "--phenotype-bed", phenotype_bed, "--lof", lof, "--gtf", gtf,
+                "--gene-list", gene_list, "--max-alt-af", 0.1)
+      stopifnot(system2(runner, shQuote(args)) == 0L,
+                file.rename("mask_results.tsv", restricted_paths[[chr]]))
+      read_tsv(restricted_paths[[chr]], show_col_types = FALSE)
+    })
     results <- list(exact = scan(window_padding_bp = 0L), padded = scan(window_padding_bp = 1L),
          default = scan(), reference = scan(missing_pgen_as_reference = TRUE),
-         cds = scan(gtf_path = gtf),
+         cds = scan(gtf_path = gtf), restricted = restricted,
          custom = scan(window_padding_bp = 0L, masks = custom_masks),
          custom_follow_up = scan(
            window_padding_bp = 0L, masks = custom_masks,
@@ -67,6 +80,7 @@ run_smoke <- function() {
          ),
          follow_up = scan(
            missing_pgen_as_reference = TRUE,
+           gene_ids = .sv_pgen_read_gene_list(gene_list),
            significant_genes = tibble(gene_id = gene_ids[[1L]], chromosome = "chr1",
                                       p_value = 0.01, q_value = 0.02)
          ))
@@ -137,6 +151,15 @@ run_smoke <- function() {
   )
   masks <- map(scans, "cds") %>% list_rbind()
   genes <- .sv_pgen_gene_results(masks, "BH")
+  restricted_genes <- withr::with_dir(fixtures, {
+    writeLines(restricted_paths, "restricted_shards.txt")
+    args <- c(scan_script, "gather", "--mask-list", "restricted_shards.txt", "--fdr-method", "BH")
+    stopifnot(system2(runner, shQuote(args)) == 0L)
+    read_tsv("gene_results.tsv", show_col_types = FALSE)
+  })
+  stopifnot(nrow(scans[[2L]]$restricted) == 0L, identical(names(scans[[2L]]$restricted), names(masks)),
+            nrow(scans[[1L]]$restricted) == 3L, identical(restricted_genes$gene_id, gene_ids[[1L]]),
+            isTRUE(all.equal(restricted_genes$by_padj, restricted_genes$p_value)))
   stopifnot(
     nrow(masks) == 6L, all(masks$status == "ok"), all(masks$n_samples == 24L),
     all(masks$n_lof_carriers == 1L), all(masks$lof_covariate_used),
