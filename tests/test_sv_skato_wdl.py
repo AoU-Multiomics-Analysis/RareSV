@@ -151,15 +151,12 @@ def check_follow_up_rows(document, directory):
     assert output.expr.eval(WDL.Env.Bindings(), stdlib).json == [row]
 
 
-def resolve_run_settings(document, directory, inputs, parsed=None):
+def resolve_run_settings(document, directory, uri, parsed):
     workflow = document.workflow
-    env = WDL.values_from_json(inputs, workflow.available_inputs, workflow.required_inputs, namespace="sv_skato")
+    env = WDL.values_from_json({"sv_skato.run_manifest": uri}, workflow.available_inputs,
+                               workflow.required_inputs, namespace="sv_skato")
     stdlib = LocalCommandStdLib("1.0", write_dir=str(directory))
-    for declaration in workflow.inputs:
-        if not env.has_binding(declaration.name):
-            value = declaration.expr.eval(env, stdlib) if declaration.expr else WDL.Value.Null()
-            env = env.bind(declaration.name, value.coerce(declaration.type))
-    env = env.bind("parse_run_manifest.settings", parsed if parsed is not None else WDL.Value.Null())
+    env = env.bind("parse_run_manifest.settings", parsed)
     for declaration in workflow.body:
         if isinstance(declaration, WDL.Tree.Decl):
             env = env.bind(declaration.name, declaration.expr.eval(env, stdlib).coerce(declaration.type))
@@ -171,7 +168,7 @@ def check_run_manifest(document, directory):
     task = next(task for task in document.tasks if task.name == "parse_run_manifest")
     manifest = directory / "run's settings $(touch unexpected-command).tsv"
     uri = "gs://test/run.tsv"
-    inputs = {"manifest": uri, "docker_image": "test/image:1"}
+    inputs = {"manifest": uri}
     command = render_command(task, inputs, {uri: manifest}, directory, CloudCommandStdLib)
     expected = {
         "chromosome_manifest": "gs://test/chromosomes' $quoted.tsv",
@@ -201,7 +198,7 @@ def check_run_manifest(document, directory):
     settings_type = task.outputs[0].type
     settings_path = directory / "run_settings.json"
     parsed = WDL.Value.from_json(settings_type, json.loads(settings_path.read_text(encoding="utf-8")))
-    env, stdlib = resolve_run_settings(document, directory, {"sv_skato.run_manifest": uri}, parsed)
+    env, stdlib = resolve_run_settings(document, directory, uri, parsed)
     for name, value in expected.items():
         assert env[f"selected_{name}"].json == value, name
 
@@ -234,7 +231,7 @@ def check_run_manifest(document, directory):
         assert isinstance(value, WDL.Value.File)
         assert value.value == expected[name]
     scan_inputs = {key: expr.eval(scan_env, stdlib).json for key, expr in scan_call.inputs.items()}
-    scan_inputs["significant_genes"] = None
+    assert scan_inputs["significant_genes"] is None
     paths = {scan_inputs[key]: directory / f"local {key}'s file"
              for key in ("pgen", "pvar", "psam", "phenotype_bed", "lof_table", "cds_gtf", "covariates")}
     for path in paths.values():
@@ -246,25 +243,16 @@ def check_run_manifest(document, directory):
     assert args[args.index("--sv-masks") + 1] == expected["sv_masks"]
     assert "--missing-pgen-as-reference" in args
     assert "--unknown-unlisted-lof" in args
-
-    env, _ = resolve_run_settings(document, directory, {"sv_skato.run_manifest": uri, "sv_skato.follow_up": True},
-                                  parsed)
-    assert not env["selected_follow_up"].value
+    assert "--significant-genes" not in args
 
     manifest.write_text("parameter\tvalue\n" + "\n".join(rows[:2]), encoding="utf-8")
     subprocess.run(["bash", "-c", command], cwd=directory, check=True)
     parsed = WDL.Value.from_json(settings_type, json.loads(settings_path.read_text(encoding="utf-8")))
-    env, _ = resolve_run_settings(document, directory, {"sv_skato.run_manifest": uri}, parsed)
+    env, _ = resolve_run_settings(document, directory, uri, parsed)
     assert env["selected_docker_image"].value == "epadhi/raresv:main"
     assert not env["selected_missing_pgen_as_reference"].value
+    assert env["selected_follow_up"].value
     assert isinstance(env["selected_cds_gtf"], WDL.Value.Null)
-
-    direct = {"sv_skato.chromosome_manifest": uri, "sv_skato.lof_table": "gs://test/direct-lof",
-              "sv_skato.missing_pgen_as_reference": True}
-    env, _ = resolve_run_settings(document, directory, direct)
-    assert env["selected_chromosome_manifest"].value == uri
-    assert env["selected_lof_table"].value == direct["sv_skato.lof_table"]
-    assert env["selected_missing_pgen_as_reference"].value
 
     for lines, error in [
         ([], "expected header"),
@@ -285,44 +273,28 @@ def check_run_manifest(document, directory):
     assert result.returncode and "Localization error for run manifest" in result.stderr
 
 
-def check_manifest(document, directory):
-    manifest = directory / "chr21 manifest's $quoted path.tsv"
-    uri = "gs://test/chr21_manifest.tsv"
+def check_input_generator(document, directory):
+    uri = "gs://test/run_manifest.tsv"
     output = directory / "inputs.json"
     command = [
         sys.executable, str(ROOT / "scripts/prepare_sv_skato_inputs.py"),
-        "--manifest", uri,
-        "--lof-table", "gs://test/lof.tsv", "--output", str(output),
+        "--output", str(output),
     ]
-    subprocess.run(command, check=True)
+    subprocess.run(command + ["--run-manifest", uri], check=True)
     inputs = json.loads(output.read_text(encoding="utf-8"))
-    assert "sv_skato.cds_gtf" not in inputs
-    assert "sv_skato.window_padding_bp" not in inputs
-    assert "sv_skato.docker_image" not in inputs
-    assert "sv_skato.missing_pgen_as_reference" not in inputs
-    assert "sv_skato.follow_up" not in inputs
-    assert "sv_skato.sv_masks" not in inputs
+    assert inputs == {"sv_skato.run_manifest": uri}
     values = WDL.values_from_json(inputs,
                                   document.workflow.available_inputs, document.workflow.required_inputs,
                                   namespace="sv_skato")
-    assert isinstance(values["chromosome_manifest"], WDL.Value.File)
-    assert values["chromosome_manifest"].value == uri
-    image_input = next(item for item in document.workflow.inputs if item.name == "docker_image")
-    default_image = image_input.expr.eval(values, LocalCommandStdLib("1.0", write_dir=str(directory)))
-    assert default_image.value == "epadhi/raresv:main"
-    subprocess.run(command + ["--cds-gtf", "gs://test/cds.gtf", "--window-padding-bp", "0",
-                              "--docker-image", "test/image:2", "--missing-pgen-as-reference",
-                              "--no-follow-up", "--sv-masks", "INS,DEL+DUP+INS"], check=True)
-    values = WDL.values_from_json(json.loads(output.read_text(encoding="utf-8")),
-                                  document.workflow.available_inputs, document.workflow.required_inputs,
-                                  namespace="sv_skato")
-    assert isinstance(values["cds_gtf"], WDL.Value.File)
-    assert values["cds_gtf"].value == "gs://test/cds.gtf"
-    assert values["window_padding_bp"].value == 0
-    assert values["docker_image"].value == "test/image:2"
-    assert values["missing_pgen_as_reference"].value is True
-    assert values["follow_up"].value is False
-    assert values["sv_masks"].value == "INS,DEL+DUP+INS"
+    assert isinstance(values["run_manifest"], WDL.Value.File)
+    assert values["run_manifest"].value == uri
+    bad_uri = subprocess.run(command + ["--run-manifest", "/local/run.tsv"], capture_output=True, text=True)
+    assert bad_uri.returncode and "must be a gs:// URI" in bad_uri.stderr
+
+
+def check_manifest(document, directory):
+    manifest = directory / "chr21 manifest's $quoted path.tsv"
+    uri = "gs://test/chr21_manifest.tsv"
     task = next(task for task in document.tasks if task.name == "parse_manifest")
     inputs = {"manifest": uri, "docker_image": "test/image:1"}
     rendered = render_command(task, inputs, {uri: manifest}, directory)
@@ -369,9 +341,14 @@ def check_manifest(document, directory):
 def main():
     document = WDL.load(str(ROOT / "wdl/sv_skato.wdl"))
     assert document.wdl_version == "1.0"
+    assert [(binding.name, str(binding.value.type)) for binding in document.workflow.available_inputs] == [
+        ("run_manifest", "File")
+    ]
+    assert [binding.name for binding in document.workflow.required_inputs] == ["run_manifest"]
     assert not any(isinstance(node, WDL.Expr.Apply) and node.function_name.startswith("write_")
                    for node in descendants(document.workflow))
     with TemporaryDirectory() as temp:
+        check_input_generator(document, Path(temp))
         files = check_manifest(document, Path(temp))
         check_commands(document, Path(temp), files)
         check_follow_up_rows(document, Path(temp))

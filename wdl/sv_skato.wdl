@@ -1,9 +1,9 @@
 version 1.0
 
 struct SvSkatoRunSettings {
-  String? chromosome_manifest
+  String chromosome_manifest
   String? cds_gtf
-  String? lof_table
+  String lof_table
   String? covariates
   String? covariate_columns
   Boolean? lof_missing_as_noncarrier
@@ -21,60 +21,42 @@ struct SvSkatoRunSettings {
   Int? gather_disk_gb
 }
 
+struct SvSkatoScanSelection {
+  File? significant_genes
+}
+
 workflow sv_skato {
   input {
-    File? run_manifest
-    File? chromosome_manifest
-    File? cds_gtf
-    File? lof_table
-    File? covariates
-    String covariate_columns = ""
-    Boolean lof_missing_as_noncarrier = true
-    Boolean missing_pgen_as_reference = false
-    String sv_masks = "DEL,DUP,DEL+DUP"
-    Int window_padding_bp = 1000000
-    Float max_alt_af = 0.01
-    Float max_missing = 0.05
-    String fdr_method = "storey"
-    Boolean follow_up = true
-    String docker_image = "epadhi/raresv:main"
-    String scan_memory = "12 GB"
-    Int scan_disk_gb = 100
-    String gather_memory = "4 GB"
-    Int gather_disk_gb = 20
+    File run_manifest
   }
 
-  if (defined(run_manifest)) {
-    call parse_run_manifest {
-      input:
-        manifest = select_first([run_manifest]),
-        docker_image = docker_image
-    }
+  call parse_run_manifest {
+    input:
+      manifest = run_manifest
   }
 
-  SvSkatoRunSettings no_overrides = object {}
-  SvSkatoRunSettings overrides = select_first([parse_run_manifest.settings, no_overrides])
+  SvSkatoRunSettings settings = parse_run_manifest.settings
   # Keep the paths as metadata in the parser output. Make them File inputs before the consuming calls.
-  File? manifest_chromosome_path = overrides.chromosome_manifest
-  File? manifest_lof_path = overrides.lof_table
-  File selected_chromosome_manifest = select_first([manifest_chromosome_path, chromosome_manifest])
-  File selected_lof_table = select_first([manifest_lof_path, lof_table])
-  File? selected_cds_gtf = if defined(overrides.cds_gtf) then overrides.cds_gtf else cds_gtf
-  File? selected_covariates = if defined(overrides.covariates) then overrides.covariates else covariates
-  String selected_covariate_columns = select_first([overrides.covariate_columns, covariate_columns])
-  Boolean selected_lof_missing_as_noncarrier = select_first([overrides.lof_missing_as_noncarrier, lof_missing_as_noncarrier])
-  Boolean selected_missing_pgen_as_reference = select_first([overrides.missing_pgen_as_reference, missing_pgen_as_reference])
-  String selected_sv_masks = select_first([overrides.sv_masks, sv_masks])
-  Int selected_window_padding_bp = select_first([overrides.window_padding_bp, window_padding_bp])
-  Float selected_max_alt_af = select_first([overrides.max_alt_af, max_alt_af])
-  Float selected_max_missing = select_first([overrides.max_missing, max_missing])
-  String selected_fdr_method = select_first([overrides.fdr_method, fdr_method])
-  Boolean selected_follow_up = select_first([overrides.follow_up, follow_up])
-  String selected_docker_image = select_first([overrides.docker_image, docker_image])
-  String selected_scan_memory = select_first([overrides.scan_memory, scan_memory])
-  Int selected_scan_disk_gb = select_first([overrides.scan_disk_gb, scan_disk_gb])
-  String selected_gather_memory = select_first([overrides.gather_memory, gather_memory])
-  Int selected_gather_disk_gb = select_first([overrides.gather_disk_gb, gather_disk_gb])
+  File selected_chromosome_manifest = settings.chromosome_manifest
+  File selected_lof_table = settings.lof_table
+  File? selected_cds_gtf = settings.cds_gtf
+  File? selected_covariates = settings.covariates
+  String selected_covariate_columns = select_first([settings.covariate_columns, ""])
+  Boolean selected_lof_missing_as_noncarrier = select_first([settings.lof_missing_as_noncarrier, true])
+  Boolean selected_missing_pgen_as_reference = select_first([settings.missing_pgen_as_reference, false])
+  String selected_sv_masks = select_first([settings.sv_masks, "DEL,DUP,DEL+DUP"])
+  Int selected_window_padding_bp = select_first([settings.window_padding_bp, 1000000])
+  Float selected_max_alt_af = select_first([settings.max_alt_af, 0.01])
+  Float selected_max_missing = select_first([settings.max_missing, 0.05])
+  String selected_fdr_method = select_first([settings.fdr_method, "storey"])
+  Boolean selected_follow_up = select_first([settings.follow_up, true])
+  String selected_docker_image = select_first([settings.docker_image, "epadhi/raresv:main"])
+  String selected_scan_memory = select_first([settings.scan_memory, "12 GB"])
+  Int selected_scan_disk_gb = select_first([settings.scan_disk_gb, 100])
+  String selected_gather_memory = select_first([settings.gather_memory, "4 GB"])
+  Int selected_gather_disk_gb = select_first([settings.gather_disk_gb, 20])
+  # Omit the follow-up gene list from the initial scan without exposing a task input.
+  SvSkatoScanSelection initial_scan = object {}
 
   call parse_manifest {
     input:
@@ -97,6 +79,7 @@ workflow sv_skato {
         cds_gtf = selected_cds_gtf,
         lof_table = selected_lof_table,
         covariates = selected_covariates,
+        significant_genes = initial_scan.significant_genes,
         covariate_columns = selected_covariate_columns,
         lof_missing_as_noncarrier = selected_lof_missing_as_noncarrier,
         missing_pgen_as_reference = selected_missing_pgen_as_reference,
@@ -172,7 +155,6 @@ workflow sv_skato {
 task parse_run_manifest {
   input {
     File manifest
-    String docker_image
   }
 
   command <<<
@@ -267,7 +249,7 @@ task parse_run_manifest {
   }
 
   runtime {
-    docker: docker_image
+    docker: "epadhi/raresv:main"
     cpu: 1
     memory: "2 GB"
     disks: "local-disk 10 SSD"
