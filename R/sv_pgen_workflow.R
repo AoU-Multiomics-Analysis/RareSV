@@ -207,18 +207,21 @@
     ) %>%
     mutate(status = case_when(n_masks_failed > 0L ~ "incomplete",
                               n_masks_tested == 0L ~ "no_test", TRUE ~ "ok"),
-           q_value = NA_real_)
+           q_value = NA_real_, by_padj = NA_real_)
   if (any(genes$n_masks != length(masks)) || anyDuplicated(genes$gene_id)) {
     stop("Expected one row per configured mask for each gene.")
   }
   family <- which(genes$status != "no_test")
   if (any(genes$status == "ok")) {
-    # Keep incomplete tests in the family at p=1. Report their q-values as missing.
+    # Keep incomplete tests in the family at p=1. Report missing adjusted values for them.
     p <- coalesce(genes$p_value[family], 1)
+    complete <- genes$status[family] == "ok"
+    genes$by_padj[family] <- if_else(complete, stats::p.adjust(p, method = "BY"), NA_real_)
     adjusted <- if (fdr_method == "storey") .sv_storey_qvalues(p) else stats::p.adjust(p, method = "BH")
-    genes$q_value[family] <- if_else(genes$status[family] == "ok", adjusted, NA_real_)
+    genes$q_value[family] <- if_else(complete, adjusted, NA_real_)
   }
-  genes %>% mutate(fdr_method = .env$fdr_method, significant = coalesce(q_value < 0.05, FALSE)) %>%
+  genes %>% mutate(fdr_method = .env$fdr_method, significant = coalesce(by_padj <= 0.05, FALSE)) %>%
+    relocate(by_padj, .after = last_col()) %>%
     arrange(is.na(p_value), p_value, gene_id)
 }
 
@@ -461,7 +464,7 @@
     readr::write_tsv(raw, "mask_results.tsv")
     readr::write_tsv(genes, "gene_results.tsv")
     readr::write_tsv(significant, "significant_genes.tsv")
-    message("Gathered ", nrow(genes), " genes and found ", nrow(significant), " discoveries at 5% FDR.")
+    message("Gathered ", nrow(genes), " genes. BY selected ", nrow(significant), " genes at 5% FDR.")
     if (!is.null(opt$manifest)) {
       manifest <- readr::read_tsv(.sv_local_input(opt$manifest, "parsed chromosome manifest"),
                                   col_names = FALSE, col_types = "ccccc", quote = "")

@@ -72,11 +72,11 @@ If these fields give no type, the workflow compares `REF` and `ALT`. It identifi
 For a symbolic deletion or duplication, `SVLEN` must give the length of the affected reference segment. The scan uses bases `POS + 1` through `POS + abs(SVLEN)`, inclusive. If it cannot use `SVLEN`, it uses `END` as the last base. Sequence-resolved deletions use the span from `REF` and `ALT`. Insertions use `POS` as a one-base anchor.
 
 - `mask_results.tsv` gives raw SKAT-O p-values, sample and SV counts, and mask status. An empty mask has no p-value.
-- `gene_results.tsv` gives the equal-weight Cauchy p-value per gene and one FDR correction across all chromosomes. Storey q-values are the default. Set `fdr_method` to `BH` to use Benjamini–Hochberg. If the Storey estimate fails, the task logs the reason and returns missing q-values.
-- `significant_genes.tsv` contains genes with `q_value < 0.05`.
+- `gene_results.tsv` gives the equal-weight Cauchy p-value per gene and `by_padj`, the Benjamini–Yekutieli adjusted p-value across all chromosomes. The `q_value` column reports Storey q-values by default. Set `fdr_method` to `BH` to report Benjamini–Hochberg adjusted p-values in that column. If the Storey estimate fails, the task logs the reason and returns missing q-values.
+- `significant_genes.tsv` contains genes with `by_padj <= 0.05`. These genes enter single-variant follow-up.
 - `single_variant_results.tsv` contains one row per gene and SV tested in the follow-up. It gives the SV ID and type, the masks that tested it, the dosage effect and 95% confidence interval, the nominal regression p-value, and the parent gene p-value and q-value. The `sv_length_bp` column gives the length recorded in `INFO/SVLEN` as a positive value. It contains `NA` when the PVAR has no valid length for that record.
 
-A gene with one valid mask and no failed masks keeps its mask p-value. A gene with a failed mask has status `incomplete`. It stays in the FDR family at p=1 and has no reported gene p-value or q-value. A gene with no eligible SV test has status `no_test`.
+A gene with one valid mask and no failed masks keeps its mask p-value. A gene with a failed mask has status `incomplete`. It stays in the FDR family at p=1 with missing values in the reported p-value and adjusted columns. A gene with no eligible SV test has status `no_test` and is outside the FDR family.
 
 Follow-up runs by default after the gene-level FDR step. Cromwell starts one follow-up task per chromosome with significant genes. The task refits the masks for those genes to recover which SVs SKAT-O used. It fits each gene and SV pair once with the same samples, genotype handling, and covariates, including LoF status when it varies. The variant p-values are nominal because the same data selected the genes. If no genes pass FDR, the combined follow-up table contains only its header. Set `follow_up = false` in Workbench or pass `--no-follow-up` to the input generator to skip this step.
 

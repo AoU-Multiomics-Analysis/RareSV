@@ -150,10 +150,15 @@ gathered <- .sv_pgen_gene_results(mask_rows, "BH")
 stopifnot(
   isTRUE(all.equal(gathered$p_value, c(.01, .04, NA))),
   isTRUE(all.equal(gathered$q_value, c(.03, .06, NA))),
+  isTRUE(all.equal(gathered$by_padj, c(.055, .11, NA))),
   identical(gathered$status, c("ok", "ok", "incomplete")),
-  identical(gathered$significant, c(TRUE, FALSE, FALSE))
+  identical(gathered$significant, c(FALSE, FALSE, FALSE))
 )
 stopifnot(inherits(try(.sv_pgen_gene_results(bind_rows(mask_rows, mask_rows), "BH"), silent = TRUE), "try-error"))
+
+storey_unavailable <- suppressWarnings(.sv_pgen_gene_results(filter(mask_rows, gene_id == "g1")))
+stopifnot(is.na(storey_unavailable$q_value), storey_unavailable$by_padj == 0.01,
+          storey_unavailable$significant)
 
 uniform_p <- seq(0.005, 0.995, length.out = 100)
 storey_rows <- tibble(
@@ -175,23 +180,28 @@ test_pgen_cli <- function() {
   on.exit({setwd(previous); unlink(work, recursive = TRUE)}, add = TRUE)
   rows <- bind_cols(
     dplyr::select(mask_rows[1:3, ], gene_id, gene_symbol, chromosome),
-    .sv_pgen_mask_rows() %>% mutate(status = "ok", p_value = 0.01)
+    .sv_pgen_mask_rows() %>% mutate(status = "ok", p_value = 0.005)
   )
   write_tsv(rows, "first shard's.tsv")
-  write_tsv(mutate(rows, gene_id = "g3", status = c("ok", "error", "ok"),
+  write_tsv(mutate(rows, gene_id = "g2", chromosome = "2", p_value = 0.02), "second.tsv")
+  write_tsv(mutate(rows, gene_id = "g3", chromosome = "3", status = c("ok", "error", "ok"),
                    p_value = c(0.001, NA, 0.001),
-                   error_message = c(NA, "synthetic failure", NA)), "second.tsv")
-  writeLines(file.path(work, c("first shard's.tsv", "second.tsv")), "files.txt")
+                   error_message = c(NA, "synthetic failure", NA)), "third.tsv")
+  writeLines(file.path(work, c("first shard's.tsv", "second.tsv", "third.tsv")), "files.txt")
   run <- function(...) {
     suppressWarnings(system2(runner, shQuote(c(script, ...)), stdout = TRUE, stderr = TRUE))
   }
   first <- "chr1\tgs://test/1.pgen\tgs://test/1.pvar\tgs://test/1.psam\tgs://test/1.bed"
   second <- "chr2\tgs://test/2.pgen\tgs://test/2.pvar\tgs://test/2.psam\tgs://test/2.bed"
-  writeLines(c(first, second), "manifest.tsv")
+  third <- "chr3\tgs://test/3.pgen\tgs://test/3.pvar\tgs://test/3.psam\tgs://test/3.bed"
+  writeLines(c(first, second, third), "manifest.tsv")
   result <- run("gather", "--mask-list", "files.txt", "--manifest", "manifest.tsv", "--fdr-method", "BH")
   stopifnot(is.null(attr(result, "status")))
   genes <- read_tsv("gene_results.tsv", show_col_types = FALSE)
-  stopifnot(identical(genes$q_value, c(0.02, NA_real_)),
+  significant <- read_tsv("significant_genes.tsv", show_col_types = FALSE)
+  stopifnot(isTRUE(all.equal(genes$q_value, c(0.015, 0.03, NA))),
+            isTRUE(all.equal(genes$by_padj, c(0.0275, 0.055, NA))),
+            identical(significant$gene_id, "g1"),
             identical(readLines("follow_up_manifest.tsv"), first))
   writeLines(character(), "empty-list.txt")
   result <- run("gather-follow-up", "--follow-up-list", "empty-list.txt")
